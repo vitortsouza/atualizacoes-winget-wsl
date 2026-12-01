@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Atualiza Winget, WSL, pacotes Linux (APT) e Python no Windows e no WSL.
@@ -73,7 +73,7 @@ function Show-Ajuda {
 Uso: atualizacoes.bat [opcoes]
 
 Opcoes:
-  --listar, -n          mostra o que seria atualizado, sem instalar
+  --listar, --dry-run, -n  mostra o que seria atualizado, sem instalar
   --sem-pausa           nao pausa ao final (uso em automacao)
   --sem-confirmacao, -y  nao pede confirmacao antes de comecar
   --sem-pacotes         nao atualiza pacotes Python do usuario
@@ -82,8 +82,11 @@ Opcoes:
   --distro NOME         distribuicao WSL alvo (padrao: a default)
   --somente LISTA       etapas: winget,wsl,linux,python (padrao: todas)
   --log-dir DIR         diretorio base dos logs (padrao: %TEMP%\atualizacoes)
+  --manter-logs N       mantem apenas as N pastas de logs mais recentes (0 = ilimitado)
+  --relatorio ARQUIVO   grava resumo da execucao em JSON
   --timeout SEGUNDOS    limite por comando externo; 0 desativa (padrao: 3600)
   --winget-silencioso   adiciona --silent ao Winget
+  --winget-source NOME  restringe o Winget a uma fonte especifica (ex: winget)
   --versao, -V          mostra a versao
   --ajuda, -h, /?       mostra esta ajuda
   --ignorar-trava       remove a trava de execucao de uma execucao anterior
@@ -454,7 +457,9 @@ function Invoke-EtapaWinget {
 
     if ($script:Opt.Listar) {
         Write-Log -Mensagem 'Modo lista: mostrando atualizacoes disponiveis...'
-        $r = Invoke-Native -Arquivo 'winget.exe' -Argumentos (@('upgrade') + $desconhecido) -LogArquivo $script:LogWinget
+        $argsLista = @('upgrade') + $desconhecido
+        if ($script:Opt.WingetSource) { $argsLista += @('--source', $script:Opt.WingetSource) }
+        $r = Invoke-Native -Arquivo 'winget.exe' -Argumentos $argsLista -LogArquivo $script:LogWinget
         if ($r.Codigo -ne 0) {
             Write-Log -Mensagem ('AVISO: listagem do Winget retornou codigo {0}.' -f $r.Codigo) -Nivel AVISO
             $script:Falhas++
@@ -471,6 +476,7 @@ function Invoke-EtapaWinget {
         '--disable-interactivity'
     )
     if ($script:Opt.WingetSilencioso) { $argumentos += '--silent' }
+    if ($script:Opt.WingetSource) { $argumentos += @('--source', $script:Opt.WingetSource) }
 
     $r = Invoke-Native -Arquivo 'winget.exe' -Argumentos $argumentos -LogArquivo $script:LogWinget
 
@@ -807,10 +813,13 @@ $opt = @{
     AtualizarPip     = $true
     Autoremove       = $true
     WingetSilencioso = $false
+    WingetSource     = ''
     IgnorarTrava     = $false
     Distro           = ''
     Somente          = @()
     LogDir           = ''
+    ManterLogs       = 0
+    Relatorio        = ''
     Timeout          = 3600
 }
 $etapasValidas = @('winget', 'wsl', 'linux', 'python')
@@ -828,6 +837,7 @@ while ($i -lt $args.Count) {
         '--versao' { Write-Host ('atualizacoes {0}' -f $script:Versao); exit 0 }
         '-v' { Write-Host ('atualizacoes {0}' -f $script:Versao); exit 0 }
         '--listar' { $opt.Listar = $true }
+        '--dry-run' { $opt.Listar = $true }
         '-n' { $opt.Listar = $true }
         '--sem-pausa' { $opt.Pausa = $false }
         '--sem-confirmacao' { $opt.Confirmar = $false }
@@ -836,6 +846,35 @@ while ($i -lt $args.Count) {
         '--sem-pip' { $opt.AtualizarPip = $false }
         '--sem-autoremove' { $opt.Autoremove = $false }
         '--winget-silencioso' { $opt.WingetSilencioso = $true }
+        '--winget-source' {
+            if ($i + 1 -ge $args.Count) {
+                Write-Host 'Falta o valor de --winget-source.'
+                exit 2
+            }
+            $i++
+            $opt.WingetSource = [string]$args[$i]
+        }
+        '--manter-logs' {
+            if ($i + 1 -ge $args.Count) {
+                Write-Host 'Falta o valor de --manter-logs.'
+                exit 2
+            }
+            $i++
+            $qtd = 0
+            if (-not [int]::TryParse([string]$args[$i], [ref]$qtd) -or $qtd -lt 0) {
+                Write-Host ('Valor invalido para --manter-logs: {0}' -f $args[$i])
+                exit 2
+            }
+            $opt.ManterLogs = $qtd
+        }
+        '--relatorio' {
+            if ($i + 1 -ge $args.Count) {
+                Write-Host 'Falta o valor de --relatorio.'
+                exit 2
+            }
+            $i++
+            $opt.Relatorio = [string]$args[$i]
+        }
         '--ignorar-trava' { $opt.IgnorarTrava = $true }
         '--distro' {
             if ($i + 1 -ge $args.Count) {
@@ -936,6 +975,17 @@ try {
     $runId = '{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), (Get-Random -Minimum 1000 -Maximum 9999)
     $script:RunDir = Join-Path $baseLog $runId
     New-Item -ItemType Directory -Path $script:RunDir -Force | Out-Null
+
+    if ($opt.ManterLogs -gt 0) {
+        $pastasAntigas = @(Get-ChildItem -LiteralPath $baseLog -Directory -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            Select-Object -Skip $opt.ManterLogs)
+        foreach ($pasta in $pastasAntigas) {
+            Remove-Item -LiteralPath $pasta.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    $script:InicioExecucao = Get-Date
 
     $script:LogGeral = Join-Path $script:RunDir 'atualizacao.log'
     $script:LogWinget = Join-Path $script:RunDir 'winget.log'
@@ -1039,6 +1089,32 @@ try {
     Write-Host ('Log Winget: {0}' -f $script:LogWinget)
     Write-Host ('Log Python: {0}' -f $script:LogPython)
     Write-Host ('Log WSL:    {0}' -f $script:LogWsl)
+
+    if ($opt.Relatorio) {
+        try {
+            $relatorioObj = [ordered]@{
+                versao          = $script:Versao
+                inicio          = $script:InicioExecucao.ToString('s')
+                fim             = (Get-Date).ToString('s')
+                codigo          = $codigo
+                falhas          = $script:Falhas
+                cancelado       = $cancelado
+                listar          = $opt.Listar
+                etapas          = @($opt.Somente)
+                reboot_pendente = @($pendencias)
+                log_dir         = $script:RunDir
+            }
+            $dirRel = Split-Path -Parent $opt.Relatorio
+            if ($dirRel -and -not (Test-Path -LiteralPath $dirRel)) {
+                New-Item -ItemType Directory -Path $dirRel -Force | Out-Null
+            }
+            $relatorioObj | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $opt.Relatorio -Encoding UTF8
+            Write-Log -Mensagem ('Relatorio JSON gravado em: {0}' -f $opt.Relatorio)
+        }
+        catch {
+            Write-Log -Mensagem ('AVISO: nao foi possivel gravar o relatorio JSON: {0}' -f $_.Exception.Message) -Nivel AVISO
+        }
+    }
 
     Write-Log -Mensagem ('Fim da execucao (codigo {0})' -f $codigo)
 }

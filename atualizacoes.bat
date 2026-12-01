@@ -31,6 +31,13 @@ if not defined PS (
     endlocal & exit /b 1
 )
 
+if not exist "%~dp0atualizacoes.ps1" (
+    echo.
+    echo Script principal nao encontrado: "%~dp0atualizacoes.ps1"
+    if "%~1"=="" pause
+    endlocal & exit /b 1
+)
+
 "%PS%" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0atualizacoes.ps1" %*
 set "CODIGO=%ERRORLEVEL%"
 

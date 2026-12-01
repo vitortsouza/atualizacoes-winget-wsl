@@ -283,8 +283,7 @@ cmd_reboot_status() {
   if [[ -f /var/run/reboot-required ]]; then
     log "reboot-required"
     if [[ -f /var/run/reboot-required.pkgs ]]; then
-      # shellcheck disable=SC2002
-      cat /var/run/reboot-required.pkgs | tee -a "$WSL_LOG" || true
+      tee -a "$WSL_LOG" < /var/run/reboot-required.pkgs || true
     fi
   else
     log "ok"
