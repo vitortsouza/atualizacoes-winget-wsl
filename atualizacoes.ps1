@@ -53,7 +53,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$script:Versao = '2.0.1'
+$script:Versao = '2.1.0'
 $script:Falhas = 0
 $script:Writers = @{}
 $script:RunDir = ''
@@ -67,6 +67,9 @@ $script:PyExe = ''
 $script:PyPrefixo = @()
 $script:Opt = @{}
 $script:Trava = Join-Path $env:TEMP 'atualizacoes.lock'
+$script:WslEncerrado = $false
+$script:WslRebootPendente = $null
+$script:InicioExecucao = $null
 
 function Show-Ajuda {
     @'
@@ -80,7 +83,8 @@ Opcoes:
   --sem-pip             nao atualiza o proprio pip
   --sem-autoremove      nao executa apt-get autoremove
   --distro NOME         distribuicao WSL alvo (padrao: a default)
-  --somente LISTA       etapas: winget,wsl,linux,python (padrao: todas)
+  --somente LISTA       etapas: winget,wsl,linux,python (padrao: todas);
+                        python-windows e python-wsl limitam o lado do Python
   --log-dir DIR         diretorio base dos logs (padrao: %TEMP%\atualizacoes)
   --manter-logs N       mantem apenas as N pastas de logs mais recentes (0 = ilimitado)
   --relatorio ARQUIVO   grava resumo da execucao em JSON
@@ -90,6 +94,8 @@ Opcoes:
   --versao, -V          mostra a versao
   --ajuda, -h, /?       mostra esta ajuda
   --ignorar-trava       remove a trava de execucao de uma execucao anterior
+
+As opcoes com valor aceitam --opcao=valor alem de --opcao valor.
 
 Codigos de saida:
   0 = execucao sem falhas
@@ -139,6 +145,19 @@ function Write-Log {
 function Write-Etapa {
     param([int]$Numero, [int]$Total, [string]$Titulo)
     Write-Log -Mensagem ('[{0}/{1}] {2}' -f $Numero, $Total, $Titulo) -Nivel ETAPA
+}
+
+function Get-LimiteSeg {
+    param([int]$Desejado = 0)
+
+    # --timeout 0 desativa tambem os limites internos de cada comando;
+    # caso contrario vale o menor entre o limite do comando e o global.
+    if (-not $script:Opt.ContainsKey('Timeout')) { return $Desejado }
+    $limiteGlobal = [int]$script:Opt.Timeout
+    if ($limiteGlobal -eq 0) { return 0 }
+    if ($Desejado -le 0) { return $limiteGlobal }
+    if ($Desejado -lt $limiteGlobal) { return $Desejado }
+    return $limiteGlobal
 }
 
 function Read-LinhaDisponivel {
@@ -289,7 +308,7 @@ function Resolve-Wsl {
         return $false
     }
 
-    $lista = Invoke-Native -Arquivo 'wsl.exe' -Argumentos @('-l', '-q') -Silencioso -LimiteSeg 120 -Codificacao unicode
+    $lista = Invoke-Native -Arquivo 'wsl.exe' -Argumentos @('-l', '-q') -Silencioso -LimiteSeg (Get-LimiteSeg 120) -Codificacao unicode
     $nomes = @()
     if ($lista.Codigo -eq 0) {
         $nomes = @(($lista.SaidaTexto -replace "`0", '') -split "`r?`n" |
@@ -303,7 +322,7 @@ function Resolve-Wsl {
     }
 
     $padrao = ''
-    $detalhada = Invoke-Native -Arquivo 'wsl.exe' -Argumentos @('-l', '-v') -Silencioso -LimiteSeg 120 -Codificacao unicode
+    $detalhada = Invoke-Native -Arquivo 'wsl.exe' -Argumentos @('-l', '-v') -Silencioso -LimiteSeg (Get-LimiteSeg 120) -Codificacao unicode
     if ($detalhada.Codigo -eq 0) {
         foreach ($linha in (($detalhada.SaidaTexto -replace "`0", '') -split "`r?`n")) {
             $texto = $linha.Trim().TrimStart([char]0xFEFF)
@@ -331,7 +350,7 @@ function Resolve-Wsl {
     [void](Invoke-Native -Arquivo 'wsl.exe' -Argumentos @(
             '-d', $script:Distro, '--', 'bash', '--noprofile', '--norc', '-c',
             ': > /tmp/atualizacao-wsl.log'
-        ) -Silencioso -LimiteSeg 60)
+        ) -Silencioso -LimiteSeg (Get-LimiteSeg 60))
 
     $script:WslDisponivel = $true
     Write-Log -Mensagem ('WSL: usando a distribuicao "{0}".' -f $script:Distro)
@@ -384,8 +403,11 @@ function Invoke-WslScript {
     if ($null -ne $resultado -and $resultado.Expirou) {
         Write-Log -Mensagem ('Encerrando a distribuicao {0} para interromper o comando...' -f $script:Distro) -Nivel AVISO
         [void](Invoke-Native -Arquivo 'wsl.exe' -Argumentos @('--terminate', $script:Distro) `
-                -LogArquivo $script:LogWsl -LimiteSeg 120 -Codificacao unicode)
+                -LogArquivo $script:LogWsl -LimiteSeg (Get-LimiteSeg 120) -Codificacao unicode)
     }
+
+    # Qualquer comando no WSL religa a distribuicao.
+    if ($null -ne $resultado) { $script:WslEncerrado = $false }
 
     return $resultado
 }
@@ -413,7 +435,7 @@ function Find-PythonWindows {
         if (-not (Get-Command $candidato.Exe -ErrorAction SilentlyContinue)) { continue }
         $teste = Invoke-Native -Arquivo $candidato.Exe `
             -Argumentos ($candidato.Prefixo + @('-c', 'import sys')) `
-            -Silencioso -LimiteSeg 60
+            -Silencioso -LimiteSeg (Get-LimiteSeg 60)
         if ($teste.Codigo -eq 0) { return $candidato }
     }
 
@@ -425,7 +447,8 @@ function Invoke-Python {
         [string[]]$Argumentos = @(),
         [string]$LogArquivo = $script:LogPython,
         [switch]$Silencioso,
-        [int]$LimiteSeg = 600
+        # Padrao: herda --timeout (o limite global tambem vale para o pip).
+        [int]$LimiteSeg = -1
     )
 
     return Invoke-Native -Arquivo $script:PyExe `
@@ -444,15 +467,14 @@ function Invoke-EtapaWinget {
     }
 
     if (-not (Get-Command 'winget.exe' -ErrorAction SilentlyContinue)) {
-        Write-Log -Mensagem 'Winget nao encontrado. Instale o App Installer.' -Nivel AVISO
-        $script:Falhas++
+        Write-Log -Mensagem 'Winget nao encontrado; etapa ignorada. Instale o App Installer.' -Nivel AVISO
         return
     }
 
-    [void](Invoke-Native -Arquivo 'winget.exe' -Argumentos @('--version') -LogArquivo $script:LogWinget -LimiteSeg 120)
+    [void](Invoke-Native -Arquivo 'winget.exe' -Argumentos @('--version') -LogArquivo $script:LogWinget -LimiteSeg (Get-LimiteSeg 120))
 
     $desconhecido = @()
-    $ajuda = Invoke-Native -Arquivo 'winget.exe' -Argumentos @('upgrade', '--help') -Silencioso -LimiteSeg 120
+    $ajuda = Invoke-Native -Arquivo 'winget.exe' -Argumentos @('upgrade', '--help') -Silencioso -LimiteSeg (Get-LimiteSeg 120)
     if ($ajuda.SaidaTexto -match '--include-unknown') { $desconhecido = @('--include-unknown') }
 
     if ($script:Opt.Listar) {
@@ -507,7 +529,7 @@ function Invoke-EtapaWsl {
     }
 
     if ($script:Opt.Listar) {
-        [void](Invoke-Native -Arquivo 'wsl.exe' -Argumentos @('--version') -LogArquivo $script:LogWsl -LimiteSeg 120 -Codificacao unicode)
+        [void](Invoke-Native -Arquivo 'wsl.exe' -Argumentos @('--version') -LogArquivo $script:LogWsl -LimiteSeg (Get-LimiteSeg 120) -Codificacao unicode)
         Write-Log -Mensagem 'Modo lista: wsl --shutdown nao sera executado.'
         return
     }
@@ -521,12 +543,17 @@ function Invoke-EtapaWsl {
         Write-Log -Mensagem 'WSL atualizado.' -Nivel OK
     }
 
-    $parada = Invoke-Native -Arquivo 'wsl.exe' -Argumentos @('--shutdown') -LogArquivo $script:LogWsl -LimiteSeg 300
+    # O status de reinicializacao e coletado antes do --shutdown; depois dele a
+    # distribuicao nao deve ser religada apenas para essa consulta.
+    Update-WslRebootPendente
+
+    $parada = Invoke-Native -Arquivo 'wsl.exe' -Argumentos @('--shutdown') -LogArquivo $script:LogWsl -LimiteSeg (Get-LimiteSeg 300)
     if ($parada.Codigo -ne 0) {
         Write-Log -Mensagem 'AVISO: falha ao encerrar as instancias do WSL.' -Nivel AVISO
         $script:Falhas++
     }
     else {
+        $script:WslEncerrado = $true
         Write-Log -Mensagem 'Instancias do WSL encerradas.' -Nivel OK
     }
 }
@@ -610,21 +637,36 @@ function Invoke-EtapaLinux {
         Write-Log -Mensagem ('AVISO: a etapa APT retornou o codigo {0}. Consulte {1}' -f $r.Codigo, $script:LogWsl) -Nivel AVISO
         $script:Falhas++
     }
+
+    # A distribuicao esta em execucao: aproveita para atualizar o cache de
+    # reinicializacao pendente sem um novo start.
+    Update-WslRebootPendente
 }
 
 function Invoke-PythonWindows {
     $py = Find-PythonWindows
     if ($null -eq $py) {
-        Write-Log -Mensagem 'Python 3 nao encontrado no Windows. Verifique py -3 ou o PATH.' -Nivel AVISO
-        $script:Falhas++
+        Write-Log -Mensagem 'Python 3 nao encontrado no Windows; etapa ignorada. Verifique py -3 ou o PATH.' -Nivel AVISO
         return
     }
 
     $script:PyExe = $py.Exe
     $script:PyPrefixo = $py.Prefixo
-    [void](Invoke-Python -Argumentos @('--version') -LimiteSeg 120)
+    [void](Invoke-Python -Argumentos @('--version') -LimiteSeg (Get-LimiteSeg 120))
 
     $pip = Invoke-Python -Argumentos @('-m', 'pip', '--version') -Silencioso
+
+    # O modo lista nao altera o sistema: nada de ensurepip ou pip install.
+    if ($script:Opt.Listar) {
+        if ($pip.Codigo -ne 0) {
+            Write-Log -Mensagem 'pip indisponivel no Windows (nenhuma alteracao feita).' -Nivel AVISO
+            return
+        }
+        Write-Host 'Pip e pacotes desatualizados no Windows:'
+        [void](Invoke-Python -Argumentos @('-m', 'pip', 'list', '--user', '--outdated', '--disable-pip-version-check'))
+        return
+    }
+
     if ($pip.Codigo -ne 0) {
         Write-Log -Mensagem 'pip indisponivel; tentando ensurepip...' -Nivel AVISO
         [void](Invoke-Python -Argumentos @('-m', 'ensurepip', '--upgrade'))
@@ -633,12 +675,6 @@ function Invoke-PythonWindows {
     if ($pip.Codigo -ne 0) {
         Write-Log -Mensagem 'Nao foi possivel disponibilizar o pip no Windows.' -Nivel AVISO
         $script:Falhas++
-        return
-    }
-
-    if ($script:Opt.Listar) {
-        Write-Host 'Pip e pacotes desatualizados no Windows:'
-        [void](Invoke-Python -Argumentos @('-m', 'pip', 'list', '--user', '--outdated', '--disable-pip-version-check'))
         return
     }
 
@@ -769,8 +805,17 @@ function Invoke-EtapaPython {
         Write-Etapa -Numero $Numero -Total $Total -Titulo 'Atualizando pip e pacotes Python...'
     }
 
-    Invoke-PythonWindows
-    Invoke-PythonWsl
+    if ($script:Opt.PythonWindows) { Invoke-PythonWindows }
+    if ($script:Opt.PythonWsl) { Invoke-PythonWsl }
+}
+
+function Update-WslRebootPendente {
+    if (-not $script:WslDisponivel) { return }
+
+    $r = Invoke-WslScript -Comando 'reboot-status' -LimiteSeg (Get-LimiteSeg 120) -Silencioso
+    if ($null -ne $r -and $r.Codigo -eq 0) {
+        $script:WslRebootPendente = [bool]($r.SaidaTexto -match 'reboot-required')
+    }
 }
 
 function Get-RebootPendente {
@@ -792,8 +837,12 @@ function Get-RebootPendente {
     if ($null -ne $sessao) { $pendencias += 'Windows (arquivos pendentes)' }
 
     if ($script:WslDisponivel) {
-        $r = Invoke-WslScript -Comando 'reboot-status' -LimiteSeg 120 -Silencioso
-        if ($null -ne $r -and $r.Codigo -eq 0 -and $r.SaidaTexto -match 'reboot-required') {
+        # Com a distribuicao encerrada, usa o status coletado antes do
+        # --shutdown em vez de religar o WSL so para esta verificacao.
+        if ($null -eq $script:WslRebootPendente -and -not $script:WslEncerrado) {
+            Update-WslRebootPendente
+        }
+        if ($script:WslRebootPendente -eq $true) {
             $pendencias += 'WSL/Linux'
         }
     }
@@ -811,6 +860,8 @@ $opt = @{
     Confirmar        = $true
     PacotesPython    = $true
     AtualizarPip     = $true
+    PythonWindows    = $true
+    PythonWsl        = $true
     Autoremove       = $true
     WingetSilencioso = $false
     WingetSource     = ''
@@ -823,11 +874,21 @@ $opt = @{
     Timeout          = 3600
 }
 $etapasValidas = @('winget', 'wsl', 'linux', 'python')
+$etapasAceitas = $etapasValidas + @('python-windows', 'python-wsl')
 $selecionadas = New-Object System.Collections.Generic.List[string]
 
 $i = 0
+$especificouPython = $false
 while ($i -lt $args.Count) {
     $atual = [string]$args[$i]
+    $valorInline = $null
+    $consumiuValor = $false
+
+    # Aceita tanto --opcao valor quanto --opcao=valor.
+    if ($atual -match '^(--[^=]+)=(.*)$') {
+        $atual = $Matches[1]
+        $valorInline = $Matches[2]
+    }
 
     switch ($atual.ToLowerInvariant()) {
         '--ajuda' { Show-Ajuda; exit 0 }
@@ -847,77 +908,123 @@ while ($i -lt $args.Count) {
         '--sem-autoremove' { $opt.Autoremove = $false }
         '--winget-silencioso' { $opt.WingetSilencioso = $true }
         '--winget-source' {
-            if ($i + 1 -ge $args.Count) {
-                Write-Host 'Falta o valor de --winget-source.'
-                exit 2
+            $valor = $valorInline
+            if ($null -eq $valor) {
+                if ($i + 1 -ge $args.Count) {
+                    Write-Host 'Falta o valor de --winget-source.'
+                    exit 2
+                }
+                $i++
+                $valor = [string]$args[$i]
             }
-            $i++
-            $opt.WingetSource = [string]$args[$i]
+            $consumiuValor = $true
+            $opt.WingetSource = $valor
         }
         '--manter-logs' {
-            if ($i + 1 -ge $args.Count) {
-                Write-Host 'Falta o valor de --manter-logs.'
-                exit 2
+            $valor = $valorInline
+            if ($null -eq $valor) {
+                if ($i + 1 -ge $args.Count) {
+                    Write-Host 'Falta o valor de --manter-logs.'
+                    exit 2
+                }
+                $i++
+                $valor = [string]$args[$i]
             }
-            $i++
+            $consumiuValor = $true
             $qtd = 0
-            if (-not [int]::TryParse([string]$args[$i], [ref]$qtd) -or $qtd -lt 0) {
-                Write-Host ('Valor invalido para --manter-logs: {0}' -f $args[$i])
+            if (-not [int]::TryParse($valor, [ref]$qtd) -or $qtd -lt 0) {
+                Write-Host ('Valor invalido para --manter-logs: {0}' -f $valor)
                 exit 2
             }
             $opt.ManterLogs = $qtd
         }
         '--relatorio' {
-            if ($i + 1 -ge $args.Count) {
-                Write-Host 'Falta o valor de --relatorio.'
-                exit 2
+            $valor = $valorInline
+            if ($null -eq $valor) {
+                if ($i + 1 -ge $args.Count) {
+                    Write-Host 'Falta o valor de --relatorio.'
+                    exit 2
+                }
+                $i++
+                $valor = [string]$args[$i]
             }
-            $i++
-            $opt.Relatorio = [string]$args[$i]
+            $consumiuValor = $true
+            $opt.Relatorio = $valor
         }
         '--ignorar-trava' { $opt.IgnorarTrava = $true }
         '--distro' {
-            if ($i + 1 -ge $args.Count) {
-                Write-Host 'Falta o valor de --distro.'
-                exit 2
+            $valor = $valorInline
+            if ($null -eq $valor) {
+                if ($i + 1 -ge $args.Count) {
+                    Write-Host 'Falta o valor de --distro.'
+                    exit 2
+                }
+                $i++
+                $valor = [string]$args[$i]
             }
-            $i++
-            $opt.Distro = [string]$args[$i]
+            $consumiuValor = $true
+            $opt.Distro = $valor
         }
         '--log-dir' {
-            if ($i + 1 -ge $args.Count) {
-                Write-Host 'Falta o valor de --log-dir.'
-                exit 2
+            $valor = $valorInline
+            if ($null -eq $valor) {
+                if ($i + 1 -ge $args.Count) {
+                    Write-Host 'Falta o valor de --log-dir.'
+                    exit 2
+                }
+                $i++
+                $valor = [string]$args[$i]
             }
-            $i++
-            $opt.LogDir = [string]$args[$i]
+            $consumiuValor = $true
+            $opt.LogDir = $valor
         }
         '--timeout' {
-            if ($i + 1 -ge $args.Count) {
-                Write-Host 'Falta o valor de --timeout.'
-                exit 2
+            $valor = $valorInline
+            if ($null -eq $valor) {
+                if ($i + 1 -ge $args.Count) {
+                    Write-Host 'Falta o valor de --timeout.'
+                    exit 2
+                }
+                $i++
+                $valor = [string]$args[$i]
             }
-            $i++
+            $consumiuValor = $true
             $segundos = 0
-            if (-not [int]::TryParse([string]$args[$i], [ref]$segundos) -or $segundos -lt 0) {
-                Write-Host ('Valor invalido para --timeout: {0}' -f $args[$i])
+            if (-not [int]::TryParse($valor, [ref]$segundos) -or $segundos -lt 0) {
+                Write-Host ('Valor invalido para --timeout: {0}' -f $valor)
                 exit 2
             }
             $opt.Timeout = $segundos
         }
         '--somente' {
-            if ($i + 1 -ge $args.Count) {
-                Write-Host 'Falta o valor de --somente.'
-                exit 2
-            }
-            $i++
-            foreach ($item in ([string]$args[$i] -split ',')) {
-                $nome = $item.Trim().ToLowerInvariant()
-                if (-not $etapasValidas.Contains($nome)) {
-                    Write-Host ('Etapa invalida: {0}. Use: {1}' -f $nome, ($etapasValidas -join ', '))
+            $valor = $valorInline
+            if ($null -eq $valor) {
+                if ($i + 1 -ge $args.Count) {
+                    Write-Host 'Falta o valor de --somente.'
                     exit 2
                 }
-                if (-not $selecionadas.Contains($nome)) { $selecionadas.Add($nome) }
+                $i++
+                $valor = [string]$args[$i]
+            }
+            $consumiuValor = $true
+            foreach ($item in ($valor -split ',')) {
+                $nome = $item.Trim().ToLowerInvariant()
+                if (-not $etapasAceitas.Contains($nome)) {
+                    Write-Host ('Etapa invalida: {0}. Use: {1}' -f $nome, ($etapasAceitas -join ', '))
+                    exit 2
+                }
+                if ($nome -eq 'python-windows' -or $nome -eq 'python-wsl') {
+                    # O primeiro alias desliga os dois lados; o alias pedido religa o seu.
+                    if (-not $especificouPython) {
+                        $opt.PythonWindows = $false
+                        $opt.PythonWsl = $false
+                        $especificouPython = $true
+                    }
+                    if ($nome -eq 'python-windows') { $opt.PythonWindows = $true }
+                    else { $opt.PythonWsl = $true }
+                }
+                $canonico = if ($nome -like 'python-*') { 'python' } else { $nome }
+                if (-not $selecionadas.Contains($canonico)) { $selecionadas.Add($canonico) }
             }
         }
         default {
@@ -925,6 +1032,11 @@ while ($i -lt $args.Count) {
             Write-Host 'Use --ajuda para ver as opcoes disponiveis.'
             exit 2
         }
+    }
+
+    if ($null -ne $valorInline -and -not $consumiuValor) {
+        Write-Host ('Opcao nao aceita valor: {0}' -f $atual)
+        exit 2
     }
 
     $i++
@@ -946,12 +1058,46 @@ if ($opt.IgnorarTrava) {
     Remove-Item -LiteralPath $script:Trava -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-try {
-    New-Item -ItemType Directory -Path $script:Trava -ErrorAction Stop | Out-Null
-    Set-Content -LiteralPath (Join-Path $script:Trava 'dono.txt') `
-        -Value ('PID {0} em {1}' -f $PID, (Get-Date -Format 's')) -Encoding ascii
+# Considera a trava ativa somente se o processo registrado em dono.txt ainda
+# existe; uma trava orfa (por exemplo, apos um desligamento) e removida.
+function Test-TravaEmUso {
+    param([Parameter(Mandatory)][string]$Caminho)
+
+    $arquivo = Join-Path $Caminho 'dono.txt'
+    if (-not (Test-Path -LiteralPath $arquivo)) { return $null }
+
+    $conteudo = ''
+    try {
+        $conteudo = [string](Get-Content -LiteralPath $arquivo -Raw -ErrorAction Stop)
+    }
+    catch {
+        return $null
+    }
+
+    if ($conteudo -notmatch 'PID\s+(\d+)') { return $null }
+    $dono = [int]$Matches[1]
+    if ($dono -le 0) { return $null }
+
+    return [bool](Get-Process -Id $dono -ErrorAction SilentlyContinue)
 }
-catch {
+
+$travaOk = $false
+for ($tentativa = 1; $tentativa -le 2 -and -not $travaOk; $tentativa++) {
+    try {
+        New-Item -ItemType Directory -Path $script:Trava -ErrorAction Stop | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:Trava 'dono.txt') `
+            -Value ('PID {0} em {1}' -f $PID, (Get-Date -Format 's')) -Encoding ascii
+        $travaOk = $true
+    }
+    catch {
+        $donoVivo = Test-TravaEmUso -Caminho $script:Trava
+        if ($tentativa -lt 2 -and $donoVivo -ne $true) {
+            Remove-Item -LiteralPath $script:Trava -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+if (-not $travaOk) {
     Write-Host ('Outra execucao esta em andamento (trava: {0}).' -f $script:Trava) -ForegroundColor Yellow
     Write-Host 'Se nao houver execucao ativa, use --ignorar-trava.'
     exit 3
@@ -962,6 +1108,8 @@ catch {
 # ==========================================
 
 $codigo = 0
+$pendencias = @()
+$etapasResultado = @()
 
 try {
     $baseLog = if ($opt.LogDir) {
@@ -977,7 +1125,10 @@ try {
     New-Item -ItemType Directory -Path $script:RunDir -Force | Out-Null
 
     if ($opt.ManterLogs -gt 0) {
+        # Apenas pastas no padrao criado por este script (AAAAMMDD-HHMMSS-rand);
+        # qualquer outro diretorio em --log-dir e preservado.
         $pastasAntigas = @(Get-ChildItem -LiteralPath $baseLog -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^\d{8}-\d{6}-\d{4}$' } |
             Sort-Object Name -Descending |
             Select-Object -Skip $opt.ManterLogs)
         foreach ($pasta in $pastasAntigas) {
@@ -1040,11 +1191,20 @@ try {
 
         for ($n = 0; $n -lt $total; $n++) {
             $id = $ordem[$n]
+            $falhasAntes = $script:Falhas
+            $inicioEtapa = Get-Date
             switch ($id) {
                 'winget' { Invoke-EtapaWinget -Numero ($n + 1) -Total $total }
                 'wsl' { Invoke-EtapaWsl -Numero ($n + 1) -Total $total }
                 'linux' { Invoke-EtapaLinux -Numero ($n + 1) -Total $total }
                 'python' { Invoke-EtapaPython -Numero ($n + 1) -Total $total }
+            }
+            $falhasEtapa = $script:Falhas - $falhasAntes
+            $etapasResultado += [ordered]@{
+                etapa       = $id
+                duracao_seg = [math]::Round(((Get-Date) - $inicioEtapa).TotalSeconds, 1)
+                falhas      = $falhasEtapa
+                status      = if ($falhasEtapa -eq 0) { 'ok' } else { 'falha' }
             }
         }
 
@@ -1100,9 +1260,11 @@ try {
                 falhas          = $script:Falhas
                 cancelado       = $cancelado
                 listar          = $opt.Listar
-                etapas          = @($opt.Somente)
-                reboot_pendente = @($pendencias)
-                log_dir         = $script:RunDir
+                etapas           = @($opt.Somente)
+                etapas_resultado = @($etapasResultado)
+                reboot_pendente  = @($pendencias)
+                duracao_seg      = [math]::Round(((Get-Date) - $script:InicioExecucao).TotalSeconds, 1)
+                log_dir          = $script:RunDir
             }
             $dirRel = Split-Path -Parent $opt.Relatorio
             if ($dirRel -and -not (Test-Path -LiteralPath $dirRel)) {

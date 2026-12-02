@@ -23,7 +23,8 @@
 #   0 sucesso, 1 falha generica, 2 uso invalido, 3 falha ao listar pacotes,
 #   4 python3 ausente, 5 falha ao instalar python3-pip/python3-venv,
 #   6 pip indisponivel, 7 sudo ausente, 8 comando desconhecido,
-#   9 autenticacao sudo indisponivel.
+#   9 autenticacao sudo indisponivel, 10 falha no ambiente virtual
+#   auxiliar do pip.
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -189,9 +190,20 @@ cmd_python_prepare() {
 
   local venv="$HOME/.venvs/atualizador-pip"
   log "Atualizando pip no ambiente virtual auxiliar: $venv"
-  python3 -m venv "$venv" 2>&1 | tee -a "$WSL_LOG"
-  "$venv/bin/python" -m pip install --upgrade pip \
-    --disable-pip-version-check 2>&1 | tee -a "$WSL_LOG"
+
+  # `set -e` nao interrompe um pipeline coberto por `if`, entao as falhas do
+  # venv recebem um codigo proprio em vez de derrubar o script sem contexto.
+  if ! python3 -m venv "$venv" 2>&1 | tee -a "$WSL_LOG"; then
+    log "ERRO: falha ao criar/atualizar o ambiente virtual $venv."
+    log "Verifique python3-venv e o espaco livre em \$HOME."
+    exit 10
+  fi
+
+  if ! "$venv/bin/python" -m pip install --upgrade pip \
+    --disable-pip-version-check 2>&1 | tee -a "$WSL_LOG"; then
+    log "ERRO: falha ao atualizar o pip em $venv."
+    exit 10
+  fi
 }
 
 cmd_python_pacotes() {
