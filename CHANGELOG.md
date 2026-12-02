@@ -12,6 +12,8 @@ Todas as mudanças relevantes deste projeto são registradas aqui.
   atualização do Python a um dos lados.
 - Opções com valor aceitam a forma `--opcao=valor` além de `--opcao valor`.
 - `--help` como apelido de `--ajuda` (já exibido na ajuda).
+- `--agendar HH:MM`: mostra o comando `schtasks` pronto para executar o
+  script diariamente (não cria a tarefa nem altera o sistema).
 - CI do PowerShell 5.1 passou a validar a sintaxe de `atualizacoes.ps1` e de
   `tests/smoke.ps1`.
 

@@ -70,6 +70,8 @@ Invoke-Smoke -Nome 'Timeout inline invalido' -Argumentos @('--timeout=abc') -Cod
 Invoke-Smoke -Nome 'Etapa inline invalida' -Argumentos @('--somente=invalida') -CodigoEsperado 2 -PadraoSaida 'Etapa invalida'
 Invoke-Smoke -Nome 'Alias de etapa invalido' -Argumentos @('--somente', 'python-invalido') -CodigoEsperado 2 -PadraoSaida 'Etapa invalida'
 Invoke-Smoke -Nome 'Opcao sem valor inline' -Argumentos @('--listar=1') -CodigoEsperado 2 -PadraoSaida 'nao aceita valor'
+Invoke-Smoke -Nome 'Agendamento (--agendar 03:00)' -Argumentos @('--agendar', '03:00') -CodigoEsperado 0 -PadraoSaida 'schtasks /create'
+Invoke-Smoke -Nome 'Horario invalido --agendar' -Argumentos @('--agendar=99:99') -CodigoEsperado 2 -PadraoSaida 'Horario invalido'
 
 if ($falhas -gt 0) {
     Write-Host "`nTotal de falhas: $falhas" -ForegroundColor Red

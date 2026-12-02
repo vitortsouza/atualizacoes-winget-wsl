@@ -99,6 +99,7 @@ comandos do APT (ou execute o script manualmente).
 | `--winget-silencioso` | Adiciona `--silent` ao Winget (pode quebrar instaladores que exigem interface). |
 | `--winget-source NOME` | Restringe as operações do Winget a uma fonte (por exemplo, `winget`). |
 | `--ignorar-trava` | Remove a trava de execução de uma execução anterior interrompida. |
+| `--agendar HH:MM` | Mostra o comando `schtasks` para executar diariamente no horário indicado. Não cria a tarefa nem altera o sistema. |
 | `--versao`, `-V` | Mostra a versão. |
 | `--ajuda`, `-h`, `--help`, `/?` | Mostra a ajuda. |
 
@@ -204,6 +205,24 @@ a execução é cancelada):
 
 O diretório do arquivo é criado quando não existe. Se a gravação falhar, a
 execução continua e registra um aviso no log.
+
+## Agendamento
+
+`--agendar HH:MM` apenas monta o comando de agendamento, com o caminho real do
+`atualizacoes.bat`, e encerra com código `0` sem executar nenhuma etapa:
+
+```text
+schtasks /create /tn "Atualizacoes" /tr "\"C:\caminho\atualizacoes.bat\" --sem-confirmacao --sem-pausa" /sc daily /st 03:00 /f
+```
+
+Copie o comando e execute-o em um Prompt de Comando **como administrador**
+(acrescente `/rl highest` se o Winget ou o `wsl --update` pedirem elevação).
+A verificação de cada execução fica nos logs e, opcionalmente, no relatório JSON
+da tarefa. Para remover a tarefa:
+
+```text
+schtasks /delete /tn "Atualizacoes" /f
+```
 
 ## Atualização do Python e do pip
 

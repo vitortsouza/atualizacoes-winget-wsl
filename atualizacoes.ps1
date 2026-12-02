@@ -94,6 +94,8 @@ Opcoes:
   --versao, -V          mostra a versao
   --ajuda, -h, /?       mostra esta ajuda
   --ignorar-trava       remove a trava de execucao de uma execucao anterior
+  --agendar HH:MM       mostra o comando schtasks para executar diariamente
+                        (nao cria a tarefa; nada e alterado no sistema)
 
 As opcoes com valor aceitam --opcao=valor alem de --opcao valor.
 
@@ -145,6 +147,28 @@ function Write-Log {
 function Write-Etapa {
     param([int]$Numero, [int]$Total, [string]$Titulo)
     Write-Log -Mensagem ('[{0}/{1}] {2}' -f $Numero, $Total, $Titulo) -Nivel ETAPA
+}
+
+function Show-Agendamento {
+    param([Parameter(Mandatory)][string]$Horario)
+
+    $bat = Join-Path $PSScriptRoot 'atualizacoes.bat'
+    $nome = 'Atualizacoes'
+    # O valor de /tr precisa de aspas internas escapadas por barra invertida.
+    $acao = '\"' + $bat + '\" --sem-confirmacao --sem-pausa'
+    $criar = 'schtasks /create /tn "{0}" /tr "{1}" /sc daily /st {2} /f' -f $nome, $acao, $Horario
+
+    Write-Host ''
+    Write-Host 'Agendamento diario (nada foi criado por este comando):' -ForegroundColor Cyan
+    Write-Host ''
+    Write-Host $criar
+    Write-Host ''
+    Write-Host 'Observacoes:'
+    Write-Host ' - execute o comando acima em um Prompt de Comando como administrador;'
+    Write-Host ' - acrescente /rl highest se o Winget ou o wsl --update pedirem elevacao;'
+    Write-Host ' - a tarefa roda com --sem-confirmacao e --sem-pausa;'
+    Write-Host (' - remova depois com: schtasks /delete /tn "{0}" /f' -f $nome)
+    Write-Host ''
 }
 
 function Get-LimiteSeg {
@@ -952,6 +976,24 @@ while ($i -lt $args.Count) {
             $opt.Relatorio = $valor
         }
         '--ignorar-trava' { $opt.IgnorarTrava = $true }
+        '--agendar' {
+            $valor = $valorInline
+            if ($null -eq $valor) {
+                if ($i + 1 -ge $args.Count) {
+                    Write-Host 'Falta o valor de --agendar (HH:MM).'
+                    exit 2
+                }
+                $i++
+                $valor = [string]$args[$i]
+            }
+            $consumiuValor = $true
+            if ($valor -notmatch '^([01]?\d|2[0-3]):[0-5]\d$') {
+                Write-Host ('Horario invalido para --agendar: {0}. Use HH:MM (24h).' -f $valor)
+                exit 2
+            }
+            Show-Agendamento -Horario $valor
+            exit 0
+        }
         '--distro' {
             $valor = $valorInline
             if ($null -eq $valor) {
