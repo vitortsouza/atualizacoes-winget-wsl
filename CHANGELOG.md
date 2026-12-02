@@ -2,6 +2,50 @@
 
 Todas as mudanças relevantes deste projeto são registradas aqui.
 
+## [2.1.0] - 2026-12-02
+
+### Adicionado
+
+- `--relatorio ARQUIVO` agora inclui `etapas_resultado` (etapa, duração,
+  falhas e status) e `duracao_seg` da execução inteira.
+- Etapas `python-windows` e `python-wsl` em `--somente`, para limitar a
+  atualização do Python a um dos lados.
+- Opções com valor aceitam a forma `--opcao=valor` além de `--opcao valor`.
+- `--help` como apelido de `--ajuda` (já exibido na ajuda).
+- CI do PowerShell 5.1 passou a validar a sintaxe de `atualizacoes.ps1` e de
+  `tests/smoke.ps1`.
+
+### Corrigido
+
+- `--timeout` não se aplicava às chamadas do `pip`, que usavam 600 s fixos; o
+  valor global agora vale também para elas.
+- `--timeout 0` não desativava os limites internos de 60/120/300 s.
+- `--listar` executava `python -m ensurepip --upgrade` antes de verificar o
+  modo de listagem e alterava o sistema.
+- `--manter-logs` removia qualquer diretório do `--log-dir`; agora só remove
+  pastas no padrão `AAAAMMDD-HHMMSS-rand`.
+- A verificação de reinicialização pendente chamava `wsl.sh reboot-status`
+  depois do `wsl --shutdown` e religava a distribuição; o estado agora é
+  coletado antes do encerramento.
+- A trava de execução ignorava o PID em `dono.txt` e ficava órfã após um
+  desligamento; uma trava sem processo vivo é removida automaticamente.
+- Componente ausente (Winget ou Python no Windows) contava como falha,
+  contradizendo o README; agora a etapa é ignorada com aviso, como já ocorria
+  com o Python no WSL.
+- `$pendencias` só existia no caminho não cancelado e podia faltar no
+  relatório JSON.
+- `atualizacoes.bat` mudava o console para UTF-8 e não restaurava o codepage
+  original ao sair.
+- `scripts/wsl.sh` não tratava falha ao criar o ambiente virtual auxiliar do
+  `pip` (`set -e` abortava sem contexto); agora retorna o código 10.
+
+### Alterado
+
+- `--ajuda` documenta `--opcao=valor`, `python-windows`/`python-wsl` e o novo
+  relatório.
+- README inclui `--manter-logs`, `--relatorio`, `--winget-source`,
+  `--dry-run` e uma seção sobre o relatório JSON.
+
 ## [2.0.1] - 2026-11-11
 
 ### Corrigido
@@ -45,8 +89,8 @@ ponto de entrada.
   execução no PowerShell 5.1.
 - Compatibilidade com o PowerShell 5.1 incluído no Windows: o `.bat` prefere
   `pwsh` e usa `powershell.exe` como alternativa.
-- `CHANGELOG.md`, `.gitignore` e regras de fim de linha para `.ps1`, `.sh` e
-  `.yml`.
+- `CHANGELOG.md`, `.gitignore` e regras de fim de linha para `.ps1`, `.sh`,
+  `.yml` e `.bat`.
 
 ### Corrigido
 

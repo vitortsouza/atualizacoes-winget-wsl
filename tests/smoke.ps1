@@ -65,6 +65,11 @@ Invoke-Smoke -Nome 'Etapa invalida' -Argumentos @('--somente', 'invalida') -Codi
 Invoke-Smoke -Nome 'Falta valor --distro' -Argumentos @('--distro') -CodigoEsperado 2 -PadraoSaida 'Falta o valor'
 Invoke-Smoke -Nome 'Falta valor --manter-logs' -Argumentos @('--manter-logs') -CodigoEsperado 2 -PadraoSaida 'Falta o valor'
 Invoke-Smoke -Nome 'Valor invalido --manter-logs' -Argumentos @('--manter-logs', '-1') -CodigoEsperado 2 -PadraoSaida 'Valor invalido'
+Invoke-Smoke -Nome 'Falta valor --relatorio' -Argumentos @('--relatorio') -CodigoEsperado 2 -PadraoSaida 'Falta o valor'
+Invoke-Smoke -Nome 'Timeout inline invalido' -Argumentos @('--timeout=abc') -CodigoEsperado 2 -PadraoSaida 'Valor invalido'
+Invoke-Smoke -Nome 'Etapa inline invalida' -Argumentos @('--somente=invalida') -CodigoEsperado 2 -PadraoSaida 'Etapa invalida'
+Invoke-Smoke -Nome 'Alias de etapa invalido' -Argumentos @('--somente', 'python-invalido') -CodigoEsperado 2 -PadraoSaida 'Etapa invalida'
+Invoke-Smoke -Nome 'Opcao sem valor inline' -Argumentos @('--listar=1') -CodigoEsperado 2 -PadraoSaida 'nao aceita valor'
 
 if ($falhas -gt 0) {
     Write-Host "`nTotal de falhas: $falhas" -ForegroundColor Red

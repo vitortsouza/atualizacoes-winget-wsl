@@ -59,6 +59,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Sintaxe do PowerShell (5.1)
+        shell: powershell
+        run: |
+          foreach ($arquivo in @('atualizacoes.ps1', 'tests/smoke.ps1')) {
+            $erros = $null
+            $caminho = Join-Path $PWD $arquivo
+            [void][System.Management.Automation.Language.Parser]::ParseFile($caminho, [ref]$null, [ref]$erros)
+            if ($erros) {
+              $erros | Format-List
+              exit 1
+            }
+          }
+          Write-Host 'Sem erros de sintaxe.'
+
       - name: Testes de argumentos (5.1)
         shell: powershell
         run: ./tests/smoke.ps1

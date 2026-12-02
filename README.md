@@ -17,7 +17,9 @@ manual ou em automação.
 - **Python no Windows:** localiza `py -3` ou `python`, garante o `pip` com
   `ensurepip` quando necessário e atualiza `pip` e os pacotes do usuário.
 - **WSL:** valida a distribuição (inclusive com `--distro`), executa
-  `wsl --update` e encerra as instâncias antes da manutenção Linux.
+  `wsl --update` e encerra as instâncias antes da manutenção Linux. O estado
+  de reinicialização pendente é lido **antes** do `--shutdown`, para não
+  religar a distribuição só para essa consulta.
 - **Pacotes Linux:** executa `apt-get update`, `full-upgrade` e
   `autoremove` como etapas separadas, com opções não interativas.
 - **Python no WSL:** prepara `python3-pip`/`python3-venv` quando necessário,
@@ -50,7 +52,9 @@ manual ou em automação.
   a distribuição precisa usar `apt-get`.
 - Python 3 funcional no Windows (`py -3` ou `python` no `PATH`), se quiser
   atualizar pacotes Python do Windows. A etapa é ignorada com aviso quando
-  não existe.
+  não existe — assim como a etapa do Winget quando o App Installer não está
+  instalado. Componente ausente não conta como falha; o código de saída só
+  indica falha em uma etapa que chegou a ser executada.
 - `sudo` configurado na distribuição Linux.
 - Conexão com a internet.
 
@@ -80,20 +84,25 @@ comandos do APT (ou execute o script manualmente).
 
 | Opção | Descrição |
 |---|---|
-| `--listar`, `-n` | Mostra o que seria atualizado, sem instalar ou atualizar. Não executa `wsl --shutdown`. |
+| `--listar`, `--dry-run`, `-n` | Mostra o que seria atualizado, sem instalar ou atualizar. Não executa `wsl --shutdown` nem `ensurepip`. |
 | `--sem-pausa` | Não aguarda Enter ao final; útil para automação. |
 | `--sem-confirmacao`, `-y` | Não pede confirmação antes de iniciar. |
 | `--sem-pacotes` | Não atualiza pacotes Python do usuário (Windows e WSL). O `pip` continua sendo atualizado. |
 | `--sem-pip` | Não atualiza o próprio `pip` (Windows e WSL). |
 | `--sem-autoremove` | Não executa `apt-get autoremove`. |
 | `--distro NOME` | Distribuição WSL alvo. Padrão: a distribuição default. |
-| `--somente LISTA` | Etapas a executar: `winget,wsl,linux,python`. Pode ser repetida. |
+| `--somente LISTA` | Etapas a executar: `winget,wsl,linux,python`. Pode ser repetida. Use `python-windows` ou `python-wsl` para limitar o lado do Python. |
 | `--log-dir DIR` | Diretório base dos logs. Padrão: `%TEMP%\atualizacoes`. |
-| `--timeout SEGUNDOS` | Limite por comando externo (0 desativa). Padrão: 3600. |
+| `--manter-logs N` | Mantém apenas as `N` pastas de log mais recentes criadas pelo script (`0` = ilimitado). Outros diretórios no `--log-dir` não são tocados. |
+| `--relatorio ARQUIVO` | Grava o resumo da execução em JSON, com o resultado de cada etapa. |
+| `--timeout SEGUNDOS` | Limite por comando externo (0 desativa também os limites internos). Padrão: 3600. |
 | `--winget-silencioso` | Adiciona `--silent` ao Winget (pode quebrar instaladores que exigem interface). |
+| `--winget-source NOME` | Restringe as operações do Winget a uma fonte (por exemplo, `winget`). |
 | `--ignorar-trava` | Remove a trava de execução de uma execução anterior interrompida. |
 | `--versao`, `-V` | Mostra a versão. |
-| `--ajuda`, `-h`, `/?` | Mostra a ajuda. |
+| `--ajuda`, `-h`, `--help`, `/?` | Mostra a ajuda. |
+
+As opções com valor aceitam as duas formas: `--timeout 600` e `--timeout=600`.
 
 Exemplos:
 
@@ -165,6 +174,37 @@ Os logs internos do APT/pip também são gravados em
 `/tmp/atualizacao-wsl.log` dentro da distribuição. O arquivo é zerado no
 início de cada execução e o conteúdo relevante já aparece em `wsl.log`.
 
+Para limitar o acúmulo, `--manter-logs N` remove apenas as pastas mais antigas
+criadas pelo script (nomes no padrão `AAAAMMDD-HHMMSS-rand`); nada mais no
+diretório base é apagado.
+
+## Relatório JSON
+
+Com `--relatorio ARQUIVO`, o resumo é gravado em JSON ao final (inclusive quando
+a execução é cancelada):
+
+```json
+{
+  "versao": "2.1.0",
+  "inicio": "2026-12-02T10:00:00",
+  "fim": "2026-12-02T10:07:31",
+  "codigo": 0,
+  "falhas": 0,
+  "cancelado": false,
+  "listar": false,
+  "etapas": ["winget", "wsl", "linux", "python"],
+  "etapas_resultado": [
+    { "etapa": "winget", "duracao_seg": 42.5, "falhas": 0, "status": "ok" }
+  ],
+  "reboot_pendente": [],
+  "duracao_seg": 451.2,
+  "log_dir": "C:\\Users\\voce\\AppData\\Local\\Temp\\atualizacoes\\20261202-100000-4321"
+}
+```
+
+O diretório do arquivo é criado quando não existe. Se a gravação falhar, a
+execução continua e registra um aviso no log.
+
 ## Atualização do Python e do pip
 
 ### Windows
@@ -205,6 +245,7 @@ Comandos disponíveis no script auxiliar:
 | `apt-update` | `apt-get update`. |
 | `apt-upgrade` | `apt-get -y full-upgrade`. |
 | `apt-autoremove` | `apt-get -y autoremove`. |
+| `sudo-auth` | Valida o `sudo` e deixa as credenciais em cache. |
 | `info-python` | Versões de `python3`, `pip`, `venv` e pacotes desatualizados. |
 | `python-prepare` | Instala `python3-pip`/`python3-venv` se necessário e atualiza o `pip` do venv auxiliar. |
 | `python-pacotes` | Atualiza os pacotes do usuário e propaga falhas. |
