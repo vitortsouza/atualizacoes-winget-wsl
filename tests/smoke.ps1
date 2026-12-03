@@ -114,6 +114,10 @@ Invoke-Smoke -Nome 'Falta valor --relatorio' -Argumentos @('--relatorio') -Codig
 Invoke-Smoke -Nome 'Timeout inline invalido' -Argumentos @('--timeout=abc') -CodigoEsperado 2 -PadraoSaida 'Valor invalido'
 Invoke-Smoke -Nome 'Etapa inline invalida' -Argumentos @('--somente=invalida') -CodigoEsperado 2 -PadraoSaida 'Etapa invalida'
 Invoke-Smoke -Nome 'Alias de etapa invalido' -Argumentos @('--somente', 'python-invalido') -CodigoEsperado 2 -PadraoSaida 'Etapa invalida'
+Invoke-Smoke -Nome 'Alias npm invalido' -Argumentos @('--somente', 'npm-invalido') -CodigoEsperado 2 -PadraoSaida 'Etapa invalida'
+# --versao sai antes de qualquer etapa: valida a aceitacao sem executar o npm.
+Invoke-Smoke -Nome 'Etapas npm aceitas' -Argumentos @('--somente', 'npm,npm-windows,npm-wsl', '--versao') -CodigoEsperado 0 -PadraoSaida 'atualizacoes \d+\.\d+\.\d+'
+Invoke-Smoke -Nome 'Ajuda lista a etapa npm' -Argumentos @('--ajuda') -CodigoEsperado 0 -PadraoSaida 'winget,wsl,linux,python,npm'
 Invoke-Smoke -Nome 'Opcao sem valor inline' -Argumentos @('--listar=1') -CodigoEsperado 2 -PadraoSaida 'nao aceita valor'
 Invoke-Smoke -Nome 'Agendamento (--agendar 03:00)' -Argumentos @('--agendar', '03:00') -CodigoEsperado 0 -PadraoSaida 'schtasks /create'
 Invoke-Smoke -Nome 'Horario invalido --agendar' -Argumentos @('--agendar=99:99') -CodigoEsperado 2 -PadraoSaida 'Horario invalido'

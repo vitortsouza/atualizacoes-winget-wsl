@@ -16,6 +16,8 @@
 #   info-python      versoes de python3, pip, venv e pacotes desatualizados
 #   python-prepare   garante python3-pip/python3-venv e atualiza o pip do venv
 #   python-pacotes   atualiza os pacotes do usuario (propaga falhas)
+#   info-npm         versao do npm e pacotes globais desatualizados
+#   npm-tudo         atualiza os pacotes npm globais (ignora se o npm falta)
 #   reboot-status    informa se ha reinicializacao pendente
 #   sudo-auth        valida o sudo e mantem as credenciais para a execucao
 #
@@ -24,7 +26,7 @@
 #   4 python3 ausente, 5 falha ao instalar python3-pip/python3-venv,
 #   6 pip indisponivel, 7 sudo ausente, 8 comando desconhecido,
 #   9 autenticacao sudo indisponivel, 10 falha no ambiente virtual
-#   auxiliar do pip.
+#   auxiliar do pip, 11 npm ausente na distribuicao (etapa ignorada).
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -286,6 +288,68 @@ cmd_python_pacotes() {
   return "$falhas"
 }
 
+cmd_info_npm() {
+  if ! command -v npm >/dev/null 2>&1; then
+    log "npm: ausente"
+    return 0
+  fi
+
+  log "npm: $(npm --version 2>&1)"
+  log "prefixo global: $(npm prefix -g 2>&1)"
+  run npm outdated -g --depth=0 || true
+}
+
+# O npm global costuma ficar em /usr/lib/node_modules, que exige root. Sem
+# permissao de escrita, a etapa so avisa e segue: atualizar com sudo no meio
+# da execucao pediria a senha de novo e alteraria arquivos do gerenciador da
+# distribuicao.
+cmd_npm_tudo() {
+  if ! command -v npm >/dev/null 2>&1; then
+    log "npm: ausente no WSL; etapa ignorada."
+    exit 11
+  fi
+
+  local prefixo
+  prefixo="$(npm prefix -g 2>/dev/null || true)"
+  if [[ -n $prefixo && ! -w $prefixo ]]; then
+    log "AVISO: $prefixo nao e gravavel pelo usuario; pacotes globais do npm nao serao atualizados."
+    log "Para atualizar sem sudo: npm config set prefix \$HOME/.local"
+    return 0
+  fi
+
+  local bruto nomes
+  bruto="$(mktemp)"
+  nomes="$(mktemp)"
+  # shellcheck disable=SC2064
+  trap "rm -f '$bruto' '$nomes'" EXIT
+
+  # `npm outdated` sai com 1 quando existe pacote desatualizado: nao e erro.
+  npm outdated -g --json 2>>"$WSL_LOG" >"$bruto" || true
+
+  if ! node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{let j={};try{j=JSON.parse(d||"{}")}catch(e){process.exit(3)}console.log(Object.keys(j).join("\n"))})' \
+    <"$bruto" >"$nomes" 2>>"$WSL_LOG"; then
+    log "ERRO: nao foi possivel interpretar a lista de pacotes npm."
+    exit 3
+  fi
+
+  if [[ ! -s $nomes ]]; then
+    log "Nenhum pacote npm global desatualizado no WSL."
+    return 0
+  fi
+
+  local falhas=0 pacote
+  while IFS= read -r pacote; do
+    [[ -n $pacote ]] || continue
+    log "Atualizando pacote npm (WSL): $pacote"
+    if ! npm install -g "$pacote@latest" </dev/null 2>&1 | tee -a "$WSL_LOG"; then
+      log "AVISO: falha ao atualizar $pacote."
+      falhas=1
+    fi
+  done <"$nomes"
+
+  return "$falhas"
+}
+
 cmd_sudo_auth() {
   if [[ ${EUID} -eq 0 ]]; then
     log "sudo: executando como root."
@@ -371,6 +435,8 @@ apt-autoremove) cmd_apt_autoremove ;;
 info-python) cmd_info_python ;;
 python-prepare) cmd_python_prepare ;;
 python-pacotes) cmd_python_pacotes ;;
+info-npm) cmd_info_npm ;;
+npm-tudo) cmd_npm_tudo ;;
 reboot-status) cmd_reboot_status ;;
 sudo-auth) cmd_sudo_auth ;;
 "")

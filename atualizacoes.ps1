@@ -53,13 +53,14 @@
 
 $ErrorActionPreference = 'Stop'
 
-$script:Versao = '2.2.1'
+$script:Versao = '2.3.0'
 $script:Falhas = 0
 $script:Writers = @{}
 $script:RunDir = ''
 $script:LogGeral = ''
 $script:LogWinget = ''
 $script:LogPython = ''
+$script:LogNpm = ''
 $script:LogWsl = ''
 $script:Distro = ''
 $script:WslDisponivel = $false
@@ -90,8 +91,9 @@ Opcoes:
   --sem-pip             nao atualiza o proprio pip
   --sem-autoremove      nao executa apt-get autoremove
   --distro NOME         distribuicao WSL alvo (padrao: a default)
-  --somente LISTA       etapas: winget,wsl,linux,python (padrao: todas);
-                        python-windows e python-wsl limitam o lado do Python
+  --somente LISTA       etapas: winget,wsl,linux,python,npm (padrao: todas);
+                        python-windows/python-wsl e npm-windows/npm-wsl
+                        limitam o lado de cada etapa
   --log-dir DIR         diretorio base dos logs (padrao: %TEMP%\atualizacoes)
   --manter-logs N       mantem apenas as N pastas de logs mais recentes (0 = ilimitado)
   --relatorio ARQUIVO   grava resumo da execucao em JSON
@@ -691,6 +693,14 @@ function Invoke-EtapaWinget {
     }
 }
 
+function Get-WslVersao {
+    # Serve para saber se o --update realmente trocou a versao do WSL.
+    $r = Invoke-Native -Arquivo 'wsl.exe' -Argumentos @('--version') -Silencioso `
+        -LimiteSeg (Get-LimiteSeg 120) -Codificacao unicode
+    if ($null -eq $r -or $r.Codigo -ne 0) { return '' }
+    return (($r.SaidaTexto -replace "`0", '').Trim())
+}
+
 function Invoke-EtapaWsl {
     param([int]$Numero, [int]$Total)
 
@@ -712,18 +722,33 @@ function Invoke-EtapaWsl {
         return
     }
 
+    $versaoAntes = Get-WslVersao
     $atualizacao = Invoke-Native -Arquivo 'wsl.exe' -Argumentos @('--update') -LogArquivo $script:LogWsl -LimiteSeg $script:Opt.Timeout -Codificacao unicode
+    $versaoDepois = Get-WslVersao
+
+    # O --shutdown so faz falta quando o --update troca a versao: e isso que
+    # coloca a nova versao em uso. Sem troca (ou com o update falhando), o
+    # encerramento so interromperia as distribuicoes que o usuario esteja usando.
+    $trocouVersao = $atualizacao.Codigo -eq 0 -and $versaoAntes -and $versaoDepois -and $versaoAntes -ne $versaoDepois
     if ($atualizacao.Codigo -ne 0) {
         Write-Log -Mensagem ('AVISO: wsl --update retornou codigo {0}. Consulte {1}' -f $atualizacao.Codigo, $script:LogWsl) -Nivel AVISO
         $script:Falhas++
     }
-    else {
+    elseif ($trocouVersao) {
         Write-Log -Mensagem 'WSL atualizado.' -Nivel OK
+    }
+    else {
+        Write-Log -Mensagem 'WSL ja estava na versao mais recente.' -Nivel OK
     }
 
     # O status de reinicializacao e coletado antes do --shutdown; depois dele a
     # distribuicao nao deve ser religada apenas para essa consulta.
     Update-WslRebootPendente
+
+    if (-not $trocouVersao) {
+        Write-Log -Mensagem 'WSL sem troca de versao; --shutdown nao e necessario.'
+        return
+    }
 
     $parada = Invoke-Native -Arquivo 'wsl.exe' -Argumentos @('--shutdown') -LogArquivo $script:LogWsl -LimiteSeg (Get-LimiteSeg 300)
     if ($parada.Codigo -ne 0) {
@@ -732,7 +757,7 @@ function Invoke-EtapaWsl {
     }
     else {
         $script:WslEncerrado = $true
-        Write-Log -Mensagem 'Instancias do WSL encerradas.' -Nivel OK
+        Write-Log -Mensagem 'WSL atualizado para a nova versao: instancias encerradas.' -Nivel OK
     }
 }
 
@@ -988,6 +1013,140 @@ function Invoke-EtapaPython {
     if ($script:Opt.PythonWsl) { Invoke-PythonWsl }
 }
 
+function Find-NpmWindows {
+    foreach ($exe in @('npm.cmd', 'npm.exe', 'npm')) {
+        if (Get-Command $exe -ErrorAction SilentlyContinue) { return $exe }
+    }
+    return ''
+}
+
+function Invoke-Npm {
+    # npm no Windows e um .cmd: so roda pela linha de comando do cmd.exe.
+    param(
+        [string[]]$Argumentos = @(),
+        [switch]$Silencioso,
+        [int]$LimiteSeg = -1
+    )
+
+    return Invoke-Native -Arquivo 'cmd.exe' -Argumentos (@('/c', 'npm') + $Argumentos) `
+        -LogArquivo $script:LogNpm -Silencioso:$Silencioso -LimiteSeg $LimiteSeg
+}
+
+function Get-NpmDesatualizados {
+    # Devolve uma tabela (e nao a lista direto) para nao confundir "sem
+    # pacotes" com "saida invalida": uma lista vazia vira $null ao sair da
+    # funcao.
+    param([Parameter(Mandatory)]$Resultado)
+
+    $lista = @{ Ok = $true; Nomes = @() }
+    $texto = ([string]$Resultado.SaidaTexto).Trim()
+    if (-not $texto) { return $lista }
+
+    try {
+        $obj = $texto | ConvertFrom-Json
+    }
+    catch {
+        return @{ Ok = $false; Nomes = @() }
+    }
+    if ($null -eq $obj) { return $lista }
+
+    $lista.Nomes = @($obj.PSObject.Properties | ForEach-Object { $_.Name } | Where-Object { $_ })
+    return $lista
+}
+
+function Invoke-NpmWindows {
+    if (-not (Find-NpmWindows)) {
+        Write-Log -Mensagem 'npm nao encontrado no Windows; etapa ignorada. Verifique o PATH.' -Nivel AVISO
+        return
+    }
+
+    [void](Invoke-Npm -Argumentos @('--version') -LimiteSeg (Get-LimiteSeg 120))
+
+    if ($script:Opt.Listar) {
+        [void](Invoke-Npm -Argumentos @('outdated', '-g', '--depth=0') -LimiteSeg $script:Opt.Timeout)
+        return
+    }
+
+    # npm outdated termina com 1 quando ha pacotes desatualizados.
+    $r = Invoke-Npm -Argumentos @('outdated', '-g', '--json') -Silencioso -LimiteSeg $script:Opt.Timeout
+    if ($null -eq $r -or ($r.Codigo -ne 0 -and $r.Codigo -ne 1)) {
+        Write-Log -Mensagem ('AVISO: nao foi possivel listar os pacotes npm do Windows. Consulte {0}' -f $script:LogNpm) -Nivel AVISO
+        $script:Falhas++
+        return
+    }
+
+    $lista = Get-NpmDesatualizados -Resultado $r
+    if (-not $lista.Ok) {
+        Write-Log -Mensagem 'AVISO: resposta invalida ao listar os pacotes npm do Windows.' -Nivel AVISO
+        $script:Falhas++
+        return
+    }
+
+    $pacotes = @($lista.Nomes)
+    if ($pacotes.Count -eq 0) {
+        Write-Log -Mensagem 'Nenhum pacote npm global desatualizado no Windows.' -Nivel OK
+        return
+    }
+
+    foreach ($pacote in $pacotes) {
+        Write-Log -Mensagem ('Atualizando pacote npm do Windows: {0}' -f $pacote)
+        $atualizado = Invoke-Npm -Argumentos @('install', '-g', ('{0}@latest' -f $pacote)) -LimiteSeg $script:Opt.Timeout
+        if ($null -eq $atualizado -or $atualizado.Codigo -ne 0) {
+            Write-Log -Mensagem ('AVISO: falha ao atualizar {0}. Consulte {1}' -f $pacote, $script:LogNpm) -Nivel AVISO
+            $script:Falhas++
+        }
+    }
+}
+
+function Invoke-NpmWsl {
+    if (-not (Resolve-Wsl)) {
+        Write-Log -Mensagem 'Etapa npm no WSL ignorada: WSL indisponivel.' -Nivel AVISO
+        return
+    }
+
+    if ($script:Opt.Listar) {
+        $r = Invoke-WslScript -Comando 'info-npm' -LimiteSeg $script:Opt.Timeout
+        if ($null -eq $r -or $r.Codigo -ne 0) {
+            Write-Log -Mensagem 'AVISO: nao foi possivel consultar o npm no WSL.' -Nivel AVISO
+            $script:Falhas++
+        }
+        return
+    }
+
+    $r = Invoke-WslScript -Comando 'npm-tudo' -LimiteSeg $script:Opt.Timeout
+    if ($null -eq $r) {
+        $script:Falhas++
+        return
+    }
+
+    # 11 = npm ausente na distribuicao: componente ausente, nao falha.
+    if ($r.Codigo -eq 11) {
+        Write-Log -Mensagem 'npm nao encontrado no WSL; etapa ignorada.' -Nivel AVISO
+        return
+    }
+    if ($r.Codigo -ne 0) {
+        Write-Log -Mensagem ('AVISO: falha nos pacotes npm do WSL (codigo {0}). Consulte {1}' -f $r.Codigo, $script:LogWsl) -Nivel AVISO
+        $script:Falhas++
+        return
+    }
+
+    Write-Log -Mensagem 'Pacotes npm do WSL verificados.' -Nivel OK
+}
+
+function Invoke-EtapaNpm {
+    param([int]$Numero, [int]$Total)
+
+    if ($script:Opt.Listar) {
+        Write-Etapa -Numero $Numero -Total $Total -Titulo 'Consultando os pacotes npm do Windows e do WSL...'
+    }
+    else {
+        Write-Etapa -Numero $Numero -Total $Total -Titulo 'Atualizando pacotes npm globais...'
+    }
+
+    if ($script:Opt.NpmWindows) { Invoke-NpmWindows }
+    if ($script:Opt.NpmWsl) { Invoke-NpmWsl }
+}
+
 function Update-WslRebootPendente {
     if (-not $script:WslDisponivel) { return }
 
@@ -1089,6 +1248,8 @@ $opt = @{
     AtualizarPip     = $true
     PythonWindows    = $true
     PythonWsl        = $true
+    NpmWindows       = $true
+    NpmWsl           = $true
     Autoremove       = $true
     WingetSilencioso = $false
     WingetSource     = ''
@@ -1101,8 +1262,8 @@ $opt = @{
     SomenteDeclarado = @()
     Timeout          = 3600
 }
-$etapasValidas = @('winget', 'wsl', 'linux', 'python')
-$etapasAceitas = $etapasValidas + @('python-windows', 'python-wsl')
+$etapasValidas = @('winget', 'wsl', 'linux', 'python', 'npm')
+$etapasAceitas = $etapasValidas + @('python-windows', 'python-wsl', 'npm-windows', 'npm-wsl')
 $selecionadas = New-Object System.Collections.Generic.List[string]
 # Nomes exatamente como digitados em --somente (python-windows/python-wsl
 # chegam ao relatorio sem serem reduzidos a "python").
@@ -1110,6 +1271,7 @@ $declaradas = New-Object System.Collections.Generic.List[string]
 
 $i = 0
 $especificouPython = $false
+$especificouNpm = $false
 while ($i -lt $args.Count) {
     $atual = [string]$args[$i]
     $valorInline = $null
@@ -1290,7 +1452,20 @@ while ($i -lt $args.Count) {
                     if ($nome -eq 'python-windows') { $opt.PythonWindows = $true }
                     else { $opt.PythonWsl = $true }
                 }
-                $canonico = if ($nome -like 'python-*') { 'python' } else { $nome }
+                elseif ($nome -eq 'npm-windows' -or $nome -eq 'npm-wsl') {
+                    if (-not $especificouNpm) {
+                        $opt.NpmWindows = $false
+                        $opt.NpmWsl = $false
+                        $especificouNpm = $true
+                    }
+                    if ($nome -eq 'npm-windows') { $opt.NpmWindows = $true }
+                    else { $opt.NpmWsl = $true }
+                }
+                $canonico = switch -Wildcard ($nome) {
+                    'python-*' { 'python' }
+                    'npm-*' { 'npm' }
+                    default { $nome }
+                }
                 if (-not $selecionadas.Contains($canonico)) { $selecionadas.Add($canonico) }
             }
         }
@@ -1407,6 +1582,7 @@ try {
     $script:LogGeral = Join-Path $script:RunDir 'atualizacao.log'
     $script:LogWinget = Join-Path $script:RunDir 'winget.log'
     $script:LogPython = Join-Path $script:RunDir 'python.log'
+    $script:LogNpm = Join-Path $script:RunDir 'npm.log'
     $script:LogWsl = Join-Path $script:RunDir 'wsl.log'
 
     try {
@@ -1466,6 +1642,7 @@ try {
                 'wsl' { Invoke-EtapaWsl -Numero ($n + 1) -Total $total }
                 'linux' { Invoke-EtapaLinux -Numero ($n + 1) -Total $total }
                 'python' { Invoke-EtapaPython -Numero ($n + 1) -Total $total }
+                'npm' { Invoke-EtapaNpm -Numero ($n + 1) -Total $total }
             }
             $falhasEtapa = $script:Falhas - $falhasAntes
             $registro = [ordered]@{
@@ -1479,6 +1656,10 @@ try {
             if ($id -eq 'python') {
                 $registro['python_windows'] = [bool]$opt.PythonWindows
                 $registro['python_wsl'] = [bool]$opt.PythonWsl
+            }
+            if ($id -eq 'npm') {
+                $registro['npm_windows'] = [bool]$opt.NpmWindows
+                $registro['npm_wsl'] = [bool]$opt.NpmWsl
             }
             $script:EtapasResultado += $registro
         }

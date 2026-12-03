@@ -16,15 +16,19 @@ manual ou em automação.
   considerados normais ("nada aplicável") não contam como falha.
 - **Python no Windows:** localiza `py -3` ou `python`, garante o `pip` com
   `ensurepip` quando necessário e atualiza `pip` e os pacotes do usuário.
-- **WSL:** valida a distribuição (inclusive com `--distro`), executa
-  `wsl --update` e encerra as instâncias antes da manutenção Linux. O estado
-  de reinicialização pendente é lido **antes** do `--shutdown`, para não
-  religar a distribuição só para essa consulta.
+- **WSL:** valida a distribuição (inclusive com `--distro`) e executa
+  `wsl --update`. As instâncias só são encerradas com `wsl --shutdown`
+  quando a atualização troca a versão do WSL (é o que faz a nova versão
+  entrar em uso); sem troca de versão, nada é encerrado. O estado de
+  reinicialização pendente é lido **antes** do `--shutdown`.
 - **Pacotes Linux:** executa `apt-get update`, `full-upgrade` e
   `autoremove` como etapas separadas, com opções não interativas.
 - **Python no WSL:** prepara `python3-pip`/`python3-venv` quando necessário,
   atualiza os pacotes do usuário e atualiza o `pip` em um ambiente virtual
   auxiliar, respeitando o PEP 668.
+- **npm:** atualiza os pacotes globais (`npm install -g <pacote>@latest`) no
+  Windows e no WSL. Quando o `npm` não existe no lado correspondente, a etapa
+  daquele lado é ignorada com aviso, sem contar como falha.
 - **Modo de listagem:** mostra o que seria atualizado sem instalar nada.
 - **Confirmação e automação:** pode ser executado sem interação com
   `--sem-confirmacao` e `--sem-pausa`.
@@ -91,7 +95,7 @@ comandos do APT (ou execute o script manualmente).
 | `--sem-pip` | Não atualiza o próprio `pip` (Windows e WSL). |
 | `--sem-autoremove` | Não executa `apt-get autoremove`. |
 | `--distro NOME` | Distribuição WSL alvo. Padrão: a distribuição default. |
-| `--somente LISTA` | Etapas a executar: `winget,wsl,linux,python`. Pode ser repetida. Use `python-windows` ou `python-wsl` para limitar o lado do Python. |
+| `--somente LISTA` | Etapas a executar: `winget,wsl,linux,python,npm`. Pode ser repetida. Use `python-windows`/`python-wsl` ou `npm-windows`/`npm-wsl` para limitar o lado de cada etapa. |
 | `--log-dir DIR` | Diretório base dos logs. Padrão: `%TEMP%\atualizacoes`. |
 | `--manter-logs N` | Mantém apenas as `N` pastas de log mais recentes criadas pelo script (`0` = ilimitado). Outros diretórios no `--log-dir` não são tocados. |
 | `--relatorio ARQUIVO` | Grava o resumo da execução em JSON, com o resultado de cada etapa. |
@@ -141,18 +145,21 @@ modo normal.
 
 ## Etapas da execução
 
-A ordem é fixa (`winget`, `wsl`, `linux`, `python`), mesmo quando `--somente`
-é informado em outra ordem. A numeração `[n/total]` reflete apenas as etapas
-selecionadas.
+A ordem é fixa (`winget`, `wsl`, `linux`, `python`, `npm`), mesmo quando
+`--somente` é informado em outra ordem. A numeração `[n/total]` reflete apenas
+as etapas selecionadas.
 
 1. **Winget:** atualiza os aplicativos. No modo de listagem, apenas lista.
-2. **WSL:** valida a distribuição, executa `wsl --update` e `wsl --shutdown`
-   (o encerramento é ignorado no modo de listagem).
+2. **WSL:** valida a distribuição e executa `wsl --update`. O `wsl --shutdown`
+   só é executado quando a versão do WSL muda (e nunca no modo de listagem);
+   sem troca de versão, as distribuições em uso continuam rodando.
 3. **Pacotes Linux:** `apt-get update`, `apt-get full-upgrade` e, salvo
    `--sem-autoremove`, `apt-get autoremove`, na mesma sessão do WSL. Cada
    comando tem seu próprio status, então uma falha no `update` não esconde o
    resultado do `upgrade`; o `sudo` pede a senha apenas uma vez.
 4. **Python:** atualiza `pip` e pacotes do usuário no Windows e no WSL.
+5. **npm:** atualiza os pacotes globais no Windows e no WSL. Sem `npm` no
+   lado correspondente, aquele lado é ignorado com aviso.
 
 As falhas são contabilizadas e o resumo final informa quantas ocorreram. Uma
 falha em determinada etapa não interrompe as etapas seguintes.
@@ -332,8 +339,13 @@ protegem o Python do sistema (PEP 668). O script não usa
 
 ## Avisos importantes
 
-- `wsl --shutdown` encerra **todas** as distribuições em execução; salve o
-  trabalho antes.
+- `wsl --shutdown` encerra **todas** as distribuições em execução e só é
+  executado quando `wsl --update` troca a versão; salve o trabalho antes de
+  atualizar o WSL.
+- Os pacotes globais do npm são atualizados para `@latest` (inclusive mudanças
+  de versão maior), como no `pip --upgrade`. No WSL, se o prefixo global do
+  npm não for gravável pelo usuário, a etapa avisa e não atualiza (use
+  `npm config set prefix ~/.local` para atualizar sem `sudo`).
 - `apt-get full-upgrade` pode instalar ou remover pacotes.
 - `apt-get autoremove` pode remover dependências que deixaram de ser
   necessárias.

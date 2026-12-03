@@ -2,6 +2,22 @@
 
 Todas as mudanças relevantes deste projeto são registradas aqui.
 
+## [2.3.0] - 2026-12-03
+
+### Adicionado
+
+- Etapa `npm`: atualiza os pacotes globais (`npm install -g <pacote>@latest`)
+  no Windows e no WSL, com log próprio (`npm.log`) e os campos `npm_windows`
+  e `npm_wsl` no relatório. `--somente` aceita `npm`, `npm-windows` e
+  `npm-wsl`. Quando o `npm` não existe no Windows ou na distribuição, aquele
+  lado é ignorado com aviso (`wsl.sh` sai com 11), sem contar como falha.
+
+### Alterado
+
+- `wsl --shutdown` só é executado quando `wsl --update` troca a versão do WSL,
+  que é o caso em que a nova versão precisa das instâncias reiniciadas. Sem
+  atualização, as distribuições em uso continuam rodando.
+
 ## [2.2.1] - 2026-12-03
 
 ### Corrigido
