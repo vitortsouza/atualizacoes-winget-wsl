@@ -288,7 +288,31 @@ cmd_python_pacotes() {
   return "$falhas"
 }
 
+# O node instalado pelo nvm (e por outros gerenciadores por usuario) nao fica
+# no PATH de uma sessao `bash --noprofile --norc`, que e como o script executa.
+# Sem isto, um npm instalado pareceria ausente. O binario do nvm entra na
+# frente dos demais prefixos por ser a instalacao de verdade do node.
+preparar_path_node() {
+  local dir versao
+
+  for dir in "$HOME/.local/bin" "$HOME/.npm-global/bin" "$HOME/.volta/bin"; do
+    [[ -d $dir ]] && PATH="$dir:$PATH"
+  done
+
+  dir="${NVM_DIR:-$HOME/.nvm}/versions/node"
+  if [[ -d $dir ]]; then
+    versao="$(find "$dir" -maxdepth 1 -mindepth 1 -type d -printf '%f\n' 2>/dev/null | sort -V | tail -1)"
+    if [[ -n $versao && -d $dir/$versao/bin ]]; then
+      PATH="$dir/$versao/bin:$PATH"
+    fi
+  fi
+
+  export PATH
+}
+
 cmd_info_npm() {
+  preparar_path_node
+
   if ! command -v npm >/dev/null 2>&1; then
     log "npm: ausente"
     return 0
@@ -304,6 +328,8 @@ cmd_info_npm() {
 # da execucao pediria a senha de novo e alteraria arquivos do gerenciador da
 # distribuicao.
 cmd_npm_tudo() {
+  preparar_path_node
+
   if ! command -v npm >/dev/null 2>&1; then
     log "npm: ausente no WSL; etapa ignorada."
     exit 11

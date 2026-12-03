@@ -28,7 +28,10 @@ manual ou em automação.
   auxiliar, respeitando o PEP 668.
 - **npm:** atualiza os pacotes globais (`npm install -g <pacote>@latest`) no
   Windows e no WSL. Quando o `npm` não existe no lado correspondente, a etapa
-  daquele lado é ignorada com aviso, sem contar como falha.
+  daquele lado é ignorada com aviso, sem contar como falha. No WSL o `npm`
+  também é procurado nas instalações por usuário que ficam fora do `PATH` de
+  um shell sem perfil: `nvm` (`~/.nvm/versions/node/<versão>/bin`), `volta`,
+  `~/.local/bin` e `~/.npm-global/bin`.
 - **Modo de listagem:** mostra o que seria atualizado sem instalar nada.
 - **Confirmação e automação:** pode ser executado sem interação com
   `--sem-confirmacao` e `--sem-pausa`.

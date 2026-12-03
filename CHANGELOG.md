@@ -12,11 +12,21 @@ Todas as mudanças relevantes deste projeto são registradas aqui.
   `npm-wsl`. Quando o `npm` não existe no Windows ou na distribuição, aquele
   lado é ignorado com aviso (`wsl.sh` sai com 11), sem contar como falha.
 
+### Corrigido
+
+- O `npm` instalado pelo `nvm` no WSL era dado como ausente: o script executa
+  o `bash` com `--noprofile --norc`, e o `PATH` do nvm só é montado pelos
+  arquivos de perfil. O `wsl.sh` passou a incluir `~/.nvm/versions/node/<versão>/bin`
+  (a versão mais recente), `~/.volta/bin`, `~/.local/bin` e
+  `~/.npm-global/bin` antes de procurar o `npm`.
+
 ### Alterado
 
 - `wsl --shutdown` só é executado quando `wsl --update` troca a versão do WSL,
   que é o caso em que a nova versão precisa das instâncias reiniciadas. Sem
   atualização, as distribuições em uso continuam rodando.
+- O texto de confirmação passou a citar node/npm e a informar que o WSL só é
+  encerrado quando a própria atualização do WSL troca de versão.
 
 ## [2.2.1] - 2026-12-03
 
