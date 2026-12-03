@@ -53,7 +53,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$script:Versao = '2.1.0'
+$script:Versao = '2.2.0'
 $script:Falhas = 0
 $script:Writers = @{}
 $script:RunDir = ''
@@ -70,6 +70,10 @@ $script:Trava = Join-Path $env:TEMP 'atualizacoes.lock'
 $script:WslEncerrado = $false
 $script:WslRebootPendente = $null
 $script:InicioExecucao = $null
+$script:WslMotivo = ''
+$script:Pendencias = @()
+$script:EtapasResultado = @()
+$script:Cancelado = $false
 
 function Show-Ajuda {
     @'
@@ -327,7 +331,12 @@ function Invoke-Native {
 function Resolve-Wsl {
     if ($script:WslDisponivel) { return $true }
 
+    # $script:WslMotivo separa componente ausente (a etapa e ignorada) de erro
+    # de configuracao (--distro inexistente), que conta como falha.
+    $script:WslMotivo = ''
+
     if (-not (Get-Command 'wsl.exe' -ErrorAction SilentlyContinue)) {
+        $script:WslMotivo = 'ausente'
         Write-Log -Mensagem 'WSL nao encontrado.' -Nivel AVISO
         return $false
     }
@@ -341,6 +350,7 @@ function Resolve-Wsl {
     }
 
     if ($nomes.Count -eq 0) {
+        $script:WslMotivo = 'sem-distro'
         Write-Log -Mensagem 'Nenhuma distribuicao WSL instalada.' -Nivel AVISO
         return $false
     }
@@ -361,6 +371,7 @@ function Resolve-Wsl {
     if ($script:Opt.Distro) {
         $achada = $nomes | Where-Object { $_ -ieq $script:Opt.Distro } | Select-Object -First 1
         if (-not $achada) {
+            $script:WslMotivo = 'distro-invalida'
             Write-Log -Mensagem ('Distribuicao "{0}" nao encontrada. Disponiveis: {1}' -f $script:Opt.Distro, ($nomes -join ', ')) -Nivel ERRO
             return $false
         }
@@ -379,6 +390,13 @@ function Resolve-Wsl {
     $script:WslDisponivel = $true
     Write-Log -Mensagem ('WSL: usando a distribuicao "{0}".' -f $script:Distro)
     return $true
+}
+
+function Add-FalhaComponenteWsl {
+    # WSL ausente ou sem distribuicao instalada e componente ausente: a etapa
+    # e ignorada com aviso. Uma distribuicao pedida em --distro que nao existe
+    # e erro de configuracao e conta como falha.
+    if ($script:WslMotivo -eq 'distro-invalida') { $script:Falhas++ }
 }
 
 function Invoke-WslScript {
@@ -548,7 +566,7 @@ function Invoke-EtapaWsl {
     }
 
     if (-not (Resolve-Wsl)) {
-        $script:Falhas++
+        Add-FalhaComponenteWsl
         return
     }
 
@@ -593,7 +611,7 @@ function Invoke-EtapaLinux {
     }
 
     if (-not (Resolve-Wsl)) {
-        $script:Falhas++
+        Add-FalhaComponenteWsl
         return
     }
 
@@ -874,6 +892,54 @@ function Get-RebootPendente {
     return $pendencias
 }
 
+function Save-Relatorio {
+    param(
+        [int]$Codigo,
+        [string]$Erro = ''
+    )
+
+    if (-not $script:Opt.ContainsKey('Relatorio') -or -not $script:Opt.Relatorio) { return }
+
+    try {
+        $inicio = if ($null -ne $script:InicioExecucao) { $script:InicioExecucao.ToString('s') } else { '' }
+        $duracao = if ($null -ne $script:InicioExecucao) {
+            [math]::Round(((Get-Date) - $script:InicioExecucao).TotalSeconds, 1)
+        }
+        else { 0 }
+
+        $relatorio = [ordered]@{
+            versao              = $script:Versao
+            inicio              = $inicio
+            fim                 = (Get-Date).ToString('s')
+            duracao_seg         = $duracao
+            codigo              = $Codigo
+            falhas              = $script:Falhas
+            cancelado           = $script:Cancelado
+            listar              = [bool]$script:Opt.Listar
+            erro                = $Erro
+            etapas              = @($script:Opt.Somente)
+            etapas_selecionadas = @($script:Opt.SomenteDeclarado)
+            etapas_resultado    = @($script:EtapasResultado)
+            reboot_pendente     = @($script:Pendencias)
+            log_dir             = $script:RunDir
+        }
+
+        $destino = [System.IO.Path]::GetFullPath($script:Opt.Relatorio)
+        $dirRel = Split-Path -Parent $destino
+        if ($dirRel -and -not (Test-Path -LiteralPath $dirRel)) {
+            New-Item -ItemType Directory -Path $dirRel -Force | Out-Null
+        }
+
+        # Sem BOM: consumidores como jq e json.load recusam o prefixo UTF-8 BOM.
+        $json = $relatorio | ConvertTo-Json -Depth 4
+        [System.IO.File]::WriteAllText($destino, $json, [System.Text.UTF8Encoding]::new($false))
+        Write-Log -Mensagem ('Relatorio JSON gravado em: {0}' -f $destino)
+    }
+    catch {
+        Write-Log -Mensagem ('AVISO: nao foi possivel gravar o relatorio JSON: {0}' -f $_.Exception.Message) -Nivel AVISO
+    }
+}
+
 # ==========================================
 # Argumentos
 # ==========================================
@@ -895,11 +961,15 @@ $opt = @{
     LogDir           = ''
     ManterLogs       = 0
     Relatorio        = ''
+    SomenteDeclarado = @()
     Timeout          = 3600
 }
 $etapasValidas = @('winget', 'wsl', 'linux', 'python')
 $etapasAceitas = $etapasValidas + @('python-windows', 'python-wsl')
 $selecionadas = New-Object System.Collections.Generic.List[string]
+# Nomes exatamente como digitados em --somente (python-windows/python-wsl
+# chegam ao relatorio sem serem reduzidos a "python").
+$declaradas = New-Object System.Collections.Generic.List[string]
 
 $i = 0
 $especificouPython = $false
@@ -1055,6 +1125,7 @@ while ($i -lt $args.Count) {
                     Write-Host ('Etapa invalida: {0}. Use: {1}' -f $nome, ($etapasAceitas -join ', '))
                     exit 2
                 }
+                if (-not $declaradas.Contains($nome)) { $declaradas.Add($nome) }
                 if ($nome -eq 'python-windows' -or $nome -eq 'python-wsl') {
                     # O primeiro alias desliga os dois lados; o alias pedido religa o seu.
                     if (-not $especificouPython) {
@@ -1090,6 +1161,7 @@ if ($selecionadas.Count -gt 0) {
 else {
     $opt.Somente = $etapasValidas
 }
+$opt.SomenteDeclarado = @($declaradas)
 $script:Opt = $opt
 
 # ==========================================
@@ -1150,8 +1222,6 @@ if (-not $travaOk) {
 # ==========================================
 
 $codigo = 0
-$pendencias = @()
-$etapasResultado = @()
 
 try {
     $baseLog = if ($opt.LogDir) {
@@ -1205,7 +1275,7 @@ try {
     Write-Log -Mensagem ('Logs desta execucao: {0}' -f $script:RunDir)
     if ($opt.Listar) { Write-Log -Mensagem 'Modo lista: nenhuma alteracao sera feita.' }
 
-    $cancelado = $false
+    $script:Cancelado = $false
     if (-not $opt.Listar -and $opt.Confirmar) {
         Write-Host 'Este script pode:'
         Write-Host ' - atualizar aplicativos Windows pelo Winget;'
@@ -1218,10 +1288,10 @@ try {
         $resposta = Read-Host 'Deseja continuar? [S/N]'
         # Read-Host retorna $null quando a entrada esta fechada; nesse caso
         # a resposta deve cancelar a execucao, nunca confirmar.
-        if ([string]$resposta -notmatch '^[sS]') { $cancelado = $true }
+        if ([string]$resposta -notmatch '^[sS]') { $script:Cancelado = $true }
     }
 
-    if ($cancelado) {
+    if ($script:Cancelado) {
         Write-Log -Mensagem 'Operacao cancelada pelo usuario.' -Nivel AVISO
     }
     else {
@@ -1242,18 +1312,25 @@ try {
                 'python' { Invoke-EtapaPython -Numero ($n + 1) -Total $total }
             }
             $falhasEtapa = $script:Falhas - $falhasAntes
-            $etapasResultado += [ordered]@{
+            $registro = [ordered]@{
                 etapa       = $id
                 duracao_seg = [math]::Round(((Get-Date) - $inicioEtapa).TotalSeconds, 1)
                 falhas      = $falhasEtapa
                 status      = if ($falhasEtapa -eq 0) { 'ok' } else { 'falha' }
             }
+            # --somente python-windows/python-wsl aparece como "python"; os
+            # campos abaixo mantem o lado que realmente rodou.
+            if ($id -eq 'python') {
+                $registro['python_windows'] = [bool]$opt.PythonWindows
+                $registro['python_wsl'] = [bool]$opt.PythonWsl
+            }
+            $script:EtapasResultado += $registro
         }
 
         try {
-            $pendencias = Get-RebootPendente
-            if ($pendencias.Count -gt 0) {
-                Write-Log -Mensagem ('Reinicializacao pendente: {0}.' -f ($pendencias -join '; ')) -Nivel AVISO
+            $script:Pendencias = Get-RebootPendente
+            if ($script:Pendencias.Count -gt 0) {
+                Write-Log -Mensagem ('Reinicializacao pendente: {0}.' -f ($script:Pendencias -join '; ')) -Nivel AVISO
             }
             else {
                 Write-Log -Mensagem 'Nenhuma reinicializacao pendente detectada.' -Nivel OK
@@ -1274,7 +1351,7 @@ try {
         Write-Host 'Modo lista: nenhuma instalacao/atualizacao foi solicitada.'
     }
 
-    if ($cancelado) {
+    if ($script:Cancelado) {
         $codigo = 1
     }
     elseif ($script:Falhas -eq 0) {
@@ -1292,33 +1369,7 @@ try {
     Write-Host ('Log Python: {0}' -f $script:LogPython)
     Write-Host ('Log WSL:    {0}' -f $script:LogWsl)
 
-    if ($opt.Relatorio) {
-        try {
-            $relatorioObj = [ordered]@{
-                versao          = $script:Versao
-                inicio          = $script:InicioExecucao.ToString('s')
-                fim             = (Get-Date).ToString('s')
-                codigo          = $codigo
-                falhas          = $script:Falhas
-                cancelado       = $cancelado
-                listar          = $opt.Listar
-                etapas           = @($opt.Somente)
-                etapas_resultado = @($etapasResultado)
-                reboot_pendente  = @($pendencias)
-                duracao_seg      = [math]::Round(((Get-Date) - $script:InicioExecucao).TotalSeconds, 1)
-                log_dir          = $script:RunDir
-            }
-            $dirRel = Split-Path -Parent $opt.Relatorio
-            if ($dirRel -and -not (Test-Path -LiteralPath $dirRel)) {
-                New-Item -ItemType Directory -Path $dirRel -Force | Out-Null
-            }
-            $relatorioObj | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $opt.Relatorio -Encoding UTF8
-            Write-Log -Mensagem ('Relatorio JSON gravado em: {0}' -f $opt.Relatorio)
-        }
-        catch {
-            Write-Log -Mensagem ('AVISO: nao foi possivel gravar o relatorio JSON: {0}' -f $_.Exception.Message) -Nivel AVISO
-        }
-    }
+    Save-Relatorio -Codigo $codigo
 
     Write-Log -Mensagem ('Fim da execucao (codigo {0})' -f $codigo)
 }
@@ -1332,6 +1383,9 @@ catch {
         Write-Host $mensagem -ForegroundColor Red
     }
     $codigo = 1
+    # O relatorio tambem e gravado quando a execucao termina em erro
+    # inesperado: e o caso em que a automacao mais precisa dele.
+    Save-Relatorio -Codigo $codigo -Erro $mensagem
 }
 finally {
     foreach ($writer in $script:Writers.Values) {
