@@ -718,7 +718,8 @@ function Invoke-EtapaLinux {
     $partes = @(
         [pscustomobject]@{ Bit = 1; Nome = 'apt-get update' },
         [pscustomobject]@{ Bit = 2; Nome = 'apt-get full-upgrade' },
-        [pscustomobject]@{ Bit = 4; Nome = 'apt-get autoremove' }
+        [pscustomobject]@{ Bit = 4; Nome = 'apt-get autoremove' },
+        [pscustomobject]@{ Bit = 8; Nome = 'reparo do dpkg' }
     )
     $falhou = $false
     foreach ($parte in $partes) {

@@ -23,6 +23,10 @@ Todas as mudanças relevantes deste projeto são registradas aqui.
   em erro inesperado (código `1`), em vez de ser perdido.
 - O `/tr` do `schtasks` escapava as aspas de forma inconsistente; agora cada
   caminho, inclusive com espaço, vai entre `\"` e a tarefa executa corretamente.
+- `scripts/wsl.sh` agora repara um `dpkg` interrompido (`dpkg --configure -a` e
+  `apt-get -f install`) antes do APT, em vez de falhar em toda execução seguinte.
+  A falha no reparo aparece como "reparo do dpkg" no log; o demo de fumaça cobre
+  `--agendar-criar` inválido, relatório JSON sem BOM e trava órfã.
 
 ### Alterado
 

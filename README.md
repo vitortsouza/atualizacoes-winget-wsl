@@ -275,6 +275,11 @@ A lógica fica em `scripts/wsl.sh`, chamado com
 `bash --noprofile --norc` (sem carregar perfis que poderiam poluir a saída) e
 com `set -o pipefail` (falhas do APT não são mascaradas pelo `tee`).
 
+Antes do `apt-get`, o script verifica se o `dpkg` ficou interrompido (por
+queda de energia, Ctrl+C ou fechamento do WSL) e roda `dpkg --configure -a`
+seguido de `apt-get -f install`. Sem isso, a mensagem `dpkg was interrupted`
+voltaria em toda execução até um reparo manual.
+
 Comandos disponíveis no script auxiliar:
 
 | Comando | Função |

@@ -87,6 +87,33 @@ apt() {
   run "${SUDO[@]}" env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get "$@"
 }
 
+# Um apt interrompido (queda de energia, Ctrl+C, fechamento do WSL) deixa o
+# dpkg em estado inconsistente e o proximo apt-get falha com "dpkg was
+# interrupted". Configura os pacotes pendentes e corrige dependencias antes.
+reparar_dpkg() {
+  if ! command -v dpkg >/dev/null 2>&1; then
+    return 0
+  fi
+
+  local auditoria
+  auditoria="$(dpkg --audit 2>&1 || true)"
+  if [[ -z ${auditoria//[[:space:]]/} ]]; then
+    return 0
+  fi
+
+  preparar_sudo
+  log "APT: dpkg interrompido ou com pacotes pendentes; reparando..."
+  if ! run "${SUDO[@]}" env DEBIAN_FRONTEND=noninteractive dpkg --configure -a; then
+    log "ERRO: falha ao configurar os pacotes pendentes do dpkg."
+    return 1
+  fi
+  if ! run "${SUDO[@]}" env DEBIAN_FRONTEND=noninteractive apt-get -y -f install; then
+    log "ERRO: falha ao corrigir as dependencias quebradas."
+    return 1
+  fi
+  log "APT: dpkg reparado."
+}
+
 cmd_info_apt() {
   run apt-get -s "${APT_CONF[@]}" full-upgrade || true
 }
@@ -105,11 +132,15 @@ cmd_apt_autoremove() {
 
 # Executa tudo na mesma sessao (e no mesmo terminal) para que o sudo peca a
 # senha apenas uma vez e os comandos seguintes usem as credenciais em cache.
-# Codigos de retorno (mascara): 1 = update, 2 = upgrade, 4 = autoremove.
 cmd_apt_tudo() {
   preparar_sudo
 
+  # Mascara: 1 = update, 2 = upgrade, 4 = autoremove, 8 = reparo do dpkg.
   local falhas=0
+
+  if ! reparar_dpkg; then
+    falhas=$((falhas | 8))
+  fi
 
   log "APT: atualizando os indices..."
   if apt update; then
@@ -173,6 +204,7 @@ cmd_python_prepare() {
 
   if ! python3 -m pip --version >/dev/null 2>&1 ||
     ! python3 -m venv --help >/dev/null 2>&1; then
+    reparar_dpkg || log "AVISO: dpkg continua inconsistente; seguindo com a instalacao."
     log "Instalando python3-pip e python3-venv..."
     apt update
     apt install -y python3-pip python3-venv
