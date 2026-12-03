@@ -53,7 +53,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$script:Versao = '2.2.0'
+$script:Versao = '2.2.1'
 $script:Falhas = 0
 $script:Writers = @{}
 $script:RunDir = ''
@@ -74,6 +74,9 @@ $script:WslMotivo = ''
 $script:Pendencias = @()
 $script:EtapasResultado = @()
 $script:Cancelado = $false
+# Sequencias ANSI (cores e controle) que o pseudo-terminal do sudo repassa.
+$script:RegexAnsi = [regex]::new(([string][char]27) + '\[[0-9;?]*[ -/]*[@-~]')
+$script:ConsoleModo = $null
 
 function Show-Ajuda {
     @'
@@ -128,6 +131,63 @@ function Get-LogWriter {
     return $script:Writers[$Caminho]
 }
 
+function Initialize-ConsoleSaida {
+    # O wsl.exe desliga o processamento de saida do console enquanto le a senha
+    # do sudo e nem sempre religa. Sem ENABLE_PROCESSED_OUTPUT o console ignora
+    # o CR e cada linha passa a comecar na coluna anterior (efeito escada).
+    if ($null -ne $script:ConsoleModo) { return }
+    if ([Console]::IsOutputRedirected) { return }
+
+    try {
+        if (-not ('Atualizacoes.Console' -as [type])) {
+            Add-Type -Namespace Atualizacoes -Name Console -MemberDefinition (
+                '[DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr GetStdHandle(int nStdHandle);' +
+                '[DllImport("kernel32.dll", SetLastError = true)] public static extern bool GetConsoleMode(IntPtr h, out uint modo);' +
+                '[DllImport("kernel32.dll", SetLastError = true)] public static extern bool SetConsoleMode(IntPtr h, uint modo);')
+        }
+        $handle = [Atualizacoes.Console]::GetStdHandle(-11)
+        $modo = [uint32]0
+        if ([Atualizacoes.Console]::GetConsoleMode($handle, [ref]$modo)) {
+            $script:ConsoleModo = $modo
+        }
+    }
+    catch {
+        # Sem console ou sem P/Invoke: as escritas seguem como antes.
+    }
+}
+
+function Restore-ConsoleSaida {
+    # Enquanto le a senha do sudo, o wsl.exe liga DISABLE_NEWLINE_AUTO_RETURN
+    # (0x0008) no console e nem sempre desliga. Com a flag, o LF nao volta para
+    # a coluna 0 e cada linha comeca onde a anterior terminou (efeito escada).
+    # 0x0001 e 0x0002 = ENABLE_PROCESSED_OUTPUT e ENABLE_WRAP_AT_EOL_OUTPUT.
+    if ($null -eq $script:ConsoleModo) { return }
+
+    $alvo = (($script:ConsoleModo -bor 3) -band 0xFFFFFFF7)
+    try {
+        $handle = [Atualizacoes.Console]::GetStdHandle(-11)
+        $atual = [uint32]0
+        if (-not [Atualizacoes.Console]::GetConsoleMode($handle, [ref]$atual)) { return }
+        if ($atual -ne $alvo) {
+            [void][Atualizacoes.Console]::SetConsoleMode($handle, $alvo)
+        }
+    }
+    catch {
+        # Sem console: nada a repor.
+    }
+}
+
+function Write-Console {
+    param(
+        [Parameter(Mandatory)][string]$Texto,
+        [string]$Cor = ''
+    )
+
+    Restore-ConsoleSaida
+    if ($Cor) { Write-Host $Texto -ForegroundColor $Cor }
+    else { Write-Host $Texto }
+}
+
 function Write-Log {
     param(
         [Parameter(Mandatory)][string]$Mensagem,
@@ -147,7 +207,7 @@ function Write-Log {
         'ETAPA' { 'Cyan' }
         default { 'Gray' }
     }
-    Write-Host $Mensagem -ForegroundColor $cor
+    Write-Console -Texto $Mensagem -Cor $cor
 }
 
 function Write-Etapa {
@@ -268,13 +328,32 @@ function Read-LinhaDisponivel {
     if ($null -eq $linha) { return $null }
 
     # Alguns comandos do wsl.exe respondem em UTF-16LE.
-    $linha = (($linha -replace "`0", '').TrimStart([char]0xFEFF)).TrimEnd([char]13)
+    $linha = (($linha -replace "`0", '').TrimStart([char]0xFEFF))
+    # O pseudo-terminal do sudo devolve varias atualizacoes da mesma linha
+    # (progresso do APT) separadas por \r, alem de sequencias ANSI. Entregar
+    # os \r ao console deixa o texto seguinte na coluna anterior e embaralha
+    # o espacamento: so o ultimo trecho com texto e exibido, que e o estado
+    # final da linha no terminal.
+    $linha = $script:RegexAnsi.Replace($linha, '')
+    if ($linha.IndexOf([char]13) -ge 0) {
+        $trechos = $linha.Split([char]13)
+        $linha = ''
+        for ($i = $trechos.Count - 1; $i -ge 0; $i--) {
+            if (-not [string]::IsNullOrWhiteSpace($trechos[$i])) {
+                $linha = $trechos[$i].Trim()
+                break
+            }
+        }
+    }
+    else {
+        $linha = $linha.TrimEnd()
+    }
     if ([string]::IsNullOrWhiteSpace($linha)) {
         return $Leitor.ReadLineAsync()
     }
 
     [void]$Buffer.AppendLine($linha)
-    if (-not $Silencioso) { Write-Host $linha }
+    if (-not $Silencioso) { Write-Console -Texto $linha }
     if ($LogArquivo) { (Get-LogWriter -Caminho $LogArquivo).WriteLine($linha) }
 
     return $Leitor.ReadLineAsync()
@@ -1340,6 +1419,8 @@ try {
     $env:PYTHONIOENCODING = 'utf-8'
     $env:PYTHONUTF8 = '1'
 
+    Initialize-ConsoleSaida
+
     Write-Host ''
     Write-Host '==========================================' -ForegroundColor Cyan
     Write-Host (' ATUALIZACOES {0}' -f $script:Versao) -ForegroundColor Cyan
@@ -1463,6 +1544,7 @@ catch {
     Save-Relatorio -Codigo $codigo -Erro $mensagem
 }
 finally {
+    Restore-ConsoleSaida
     foreach ($writer in $script:Writers.Values) {
         try { $writer.Dispose() } catch { }
     }

@@ -2,6 +2,21 @@
 
 Todas as mudanças relevantes deste projeto são registradas aqui.
 
+## [2.2.1] - 2026-12-03
+
+### Corrigido
+
+- A etapa de pacotes Linux deixava o texto desalinhado depois que o `sudo`
+  pedia a senha: as linhas passavam a começar cada vez mais à direita (efeito
+  escada). O `wsl.exe` liga `DISABLE_NEWLINE_AUTO_RETURN` no console para ler a
+  senha e nem sempre desliga; sem esse processamento o `LF` não volta à coluna
+  0. O script guarda o modo de saída do console no início e o repõe antes de
+  cada linha escrita, então o espaçamento se mantém o mesmo da execução sem
+  senha.
+- Sequências ANSI e os trechos de progresso separados por `\r` vindos do
+  pseudo-terminal são descartados antes de imprimir e de gravar no log, em vez
+  de chegar ao console; cada linha fica com o estado final exibido no terminal.
+
 ## [2.2.0] - 2026-12-03
 
 ### Adicionado

@@ -187,7 +187,7 @@ a execução é cancelada):
 
 ```json
 {
-  "versao": "2.2.0",
+  "versao": "2.2.1",
   "inicio": "2026-12-02T10:00:00",
   "fim": "2026-12-02T10:07:31",
   "duracao_seg": 451.2,
