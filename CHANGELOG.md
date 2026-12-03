@@ -2,6 +2,33 @@
 
 Todas as mudanças relevantes deste projeto são registradas aqui.
 
+## [2.2.0] - 2026-12-03
+
+### Adicionado
+
+- `--agendar-criar HH:MM` cria a tarefa diária `Atualizacoes` pelo `schtasks`,
+  sem precisar copiar o comando, e devolve `1` quando a criação falha.
+- O comando de `--agendar` (e o da tarefa criada) passou a incluir `--log-dir`,
+  `--manter-logs 30` e `--relatorio`, com os arquivos em
+  `%LOCALAPPDATA%\atualizacoes`.
+- O relatório JSON ganhou `etapas_selecionadas`, `erro` e, na etapa Python,
+  `python_windows`/`python_wsl`.
+
+### Corrigido
+
+- Máquina sem WSL, ou com WSL sem distribuição, não conta mais como falha; o
+  motivo fica registrado em `WslMotivo` (`ausente`, `sem-distro`). Um `--distro`
+  inexistente continua falhando.
+- O relatório JSON é gravado em UTF-8 sem BOM e também quando a execução termina
+  em erro inesperado (código `1`), em vez de ser perdido.
+- O `/tr` do `schtasks` escapava as aspas de forma inconsistente; agora cada
+  caminho, inclusive com espaço, vai entre `\"` e a tarefa executa corretamente.
+
+### Alterado
+
+- README e `--ajuda` documentam `--agendar-criar`, o comando agendado e os
+  campos novos do relatório.
+
 ## [2.1.0] - 2026-12-02
 
 ### Adicionado

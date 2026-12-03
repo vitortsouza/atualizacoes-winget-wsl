@@ -100,6 +100,8 @@ Opcoes:
   --ignorar-trava       remove a trava de execucao de uma execucao anterior
   --agendar HH:MM       mostra o comando schtasks para executar diariamente
                         (nao cria a tarefa; nada e alterado no sistema)
+  --agendar-criar HH:MM cria a tarefa diaria "Atualizacoes" com schtasks;
+                        logs e relatorio ficam em %LOCALAPPDATA%\atualizacoes
 
 As opcoes com valor aceitam --opcao=valor alem de --opcao valor.
 
@@ -153,14 +155,26 @@ function Write-Etapa {
     Write-Log -Mensagem ('[{0}/{1}] {2}' -f $Numero, $Total, $Titulo) -Nivel ETAPA
 }
 
+function Get-AcaoAgendada {
+    # O /tr e executado pelo cmd.exe a cada disparo da tarefa, entao cada aspa
+    # interna precisa chegar como \" na linha de comando do schtasks.
+    $aspa = '\"'
+    $bat = Join-Path $PSScriptRoot 'atualizacoes.bat'
+    $base = Join-Path $env:LOCALAPPDATA 'atualizacoes'
+    $logs = Join-Path $base 'logs'
+    $relatorio = Join-Path $base 'ultimo-relatorio.json'
+
+    return ('{0}{1}{0} --sem-confirmacao --sem-pausa --log-dir {0}{2}{0}' +
+        ' --manter-logs 30 --relatorio {0}{3}{0}') -f $aspa, $bat, $logs, $relatorio
+}
+
 function Show-Agendamento {
     param([Parameter(Mandatory)][string]$Horario)
 
-    $bat = Join-Path $PSScriptRoot 'atualizacoes.bat'
     $nome = 'Atualizacoes'
-    # O valor de /tr precisa de aspas internas escapadas por barra invertida.
-    $acao = '\"' + $bat + '\" --sem-confirmacao --sem-pausa'
+    $acao = Get-AcaoAgendada
     $criar = 'schtasks /create /tn "{0}" /tr "{1}" /sc daily /st {2} /f' -f $nome, $acao, $Horario
+    $base = Join-Path $env:LOCALAPPDATA 'atualizacoes'
 
     Write-Host ''
     Write-Host 'Agendamento diario (nada foi criado por este comando):' -ForegroundColor Cyan
@@ -171,8 +185,51 @@ function Show-Agendamento {
     Write-Host ' - execute o comando acima em um Prompt de Comando como administrador;'
     Write-Host ' - acrescente /rl highest se o Winget ou o wsl --update pedirem elevacao;'
     Write-Host ' - a tarefa roda com --sem-confirmacao e --sem-pausa;'
+    Write-Host (' - logs em {0}' -f (Join-Path $base 'logs'))
+    Write-Host (' - relatorio em {0}' -f (Join-Path $base 'ultimo-relatorio.json'))
+    Write-Host ' - os caminhos vao entre aspas, entao nomes com espaco funcionam;'
+    Write-Host ' - para criar a tarefa direto do script, use --agendar-criar HH:MM;'
     Write-Host (' - remova depois com: schtasks /delete /tn "{0}" /f' -f $nome)
     Write-Host ''
+}
+
+function New-Agendamento {
+    param([Parameter(Mandatory)][string]$Horario)
+
+    $nome = 'Atualizacoes'
+    $base = Join-Path $env:LOCALAPPDATA 'atualizacoes'
+    $logs = Join-Path $base 'logs'
+    $relatorio = Join-Path $base 'ultimo-relatorio.json'
+
+    try {
+        New-Item -ItemType Directory -Path $logs -Force | Out-Null
+    }
+    catch {
+        Write-Host ('Nao foi possivel criar {0}: {1}' -f $logs, $_.Exception.Message)
+        return 1
+    }
+
+    $acao = Get-AcaoAgendada
+    Write-Host ('Criando a tarefa "{0}" para todos os dias as {1}...' -f $nome, $Horario)
+    $resultado = Invoke-Native -Arquivo 'schtasks.exe' -Argumentos @(
+        '/create', '/tn', $nome, '/tr', $acao,
+        '/sc', 'daily', '/st', $Horario, '/f') -LimiteSeg 120
+
+    if ($resultado.Codigo -ne 0) {
+        Write-Host ''
+        Write-Host ('Falha ao criar a tarefa (codigo {0}).' -f $resultado.Codigo) -ForegroundColor Red
+        if ($resultado.SaidaErro) { Write-Host $resultado.SaidaErro.Trim() }
+        Write-Host 'Abra o Prompt de Comando como administrador e tente de novo,'
+        Write-Host 'ou use --agendar HH:MM para apenas ver o comando.'
+        return 1
+    }
+
+    Write-Host ''
+    Write-Host ('Tarefa "{0}" criada para todos os dias as {1}.' -f $nome, $Horario) -ForegroundColor Green
+    Write-Host ('Logs: {0}' -f $logs)
+    Write-Host ('Relatorio: {0}' -f $relatorio)
+    Write-Host ('Remova com: schtasks /delete /tn "{0}" /f' -f $nome)
+    return 0
 }
 
 function Get-LimiteSeg {
@@ -1063,6 +1120,23 @@ while ($i -lt $args.Count) {
             }
             Show-Agendamento -Horario $valor
             exit 0
+        }
+        '--agendar-criar' {
+            $valor = $valorInline
+            if ($null -eq $valor) {
+                if ($i + 1 -ge $args.Count) {
+                    Write-Host 'Falta o valor de --agendar-criar (HH:MM).'
+                    exit 2
+                }
+                $i++
+                $valor = [string]$args[$i]
+            }
+            $consumiuValor = $true
+            if ($valor -notmatch '^([01]?\d|2[0-3]):[0-5]\d$') {
+                Write-Host ('Horario invalido para --agendar-criar: {0}. Use HH:MM (24h).' -f $valor)
+                exit 2
+            }
+            exit (New-Agendamento -Horario $valor)
         }
         '--distro' {
             $valor = $valorInline

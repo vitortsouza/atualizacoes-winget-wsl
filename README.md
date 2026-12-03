@@ -100,6 +100,7 @@ comandos do APT (ou execute o script manualmente).
 | `--winget-source NOME` | Restringe as operações do Winget a uma fonte (por exemplo, `winget`). |
 | `--ignorar-trava` | Remove a trava de execução de uma execução anterior interrompida. |
 | `--agendar HH:MM` | Mostra o comando `schtasks` para executar diariamente no horário indicado. Não cria a tarefa nem altera o sistema. |
+| `--agendar-criar HH:MM` | Cria a tarefa diária `Atualizacoes` com esse comando (pode exigir elevação). Logs e relatório ficam em `%LOCALAPPDATA%\atualizacoes`. |
 | `--versao`, `-V` | Mostra a versão. |
 | `--ajuda`, `-h`, `--help`, `/?` | Mostra a ajuda. |
 
@@ -186,19 +187,23 @@ a execução é cancelada):
 
 ```json
 {
-  "versao": "2.1.0",
+  "versao": "2.2.0",
   "inicio": "2026-12-02T10:00:00",
   "fim": "2026-12-02T10:07:31",
+  "duracao_seg": 451.2,
   "codigo": 0,
   "falhas": 0,
   "cancelado": false,
   "listar": false,
-  "etapas": ["winget", "wsl", "linux", "python"],
+  "erro": "",
+  "etapas": ["winget", "python"],
+  "etapas_selecionadas": ["winget", "python-windows"],
   "etapas_resultado": [
-    { "etapa": "winget", "duracao_seg": 42.5, "falhas": 0, "status": "ok" }
+    { "etapa": "winget", "duracao_seg": 42.5, "falhas": 0, "status": "ok" },
+    { "etapa": "python", "duracao_seg": 12.1, "falhas": 0, "status": "ok",
+      "python_windows": true, "python_wsl": false }
   ],
   "reboot_pendente": [],
-  "duracao_seg": 451.2,
   "log_dir": "C:\\Users\\voce\\AppData\\Local\\Temp\\atualizacoes\\20261202-100000-4321"
 }
 ```
@@ -206,19 +211,34 @@ a execução é cancelada):
 O diretório do arquivo é criado quando não existe. Se a gravação falhar, a
 execução continua e registra um aviso no log.
 
+O arquivo sai em UTF-8 **sem BOM**, para que `jq` e `json.load` o leiam
+diretamente. `etapas` repete a lista canônica, enquanto `etapas_selecionadas`
+guarda os nomes como foram digitados em `--somente` (por exemplo,
+`python-windows`). `erro` recebe a mensagem da exceção quando a execução é
+interrompida por um erro inesperado; nesse caso o relatório também é gravado,
+com código `1`.
+
 ## Agendamento
 
 `--agendar HH:MM` apenas monta o comando de agendamento, com o caminho real do
 `atualizacoes.bat`, e encerra com código `0` sem executar nenhuma etapa:
 
 ```text
-schtasks /create /tn "Atualizacoes" /tr "\"C:\caminho\atualizacoes.bat\" --sem-confirmacao --sem-pausa" /sc daily /st 03:00 /f
+schtasks /create /tn "Atualizacoes" /tr "\"C:\caminho\atualizacoes.bat\" --sem-confirmacao --sem-pausa --log-dir \"%LOCALAPPDATA%\atualizacoes\logs\" --manter-logs 30 --relatorio \"%LOCALAPPDATA%\atualizacoes\ultimo-relatorio.json\"" /sc daily /st 03:00 /f
 ```
 
 Copie o comando e execute-o em um Prompt de Comando **como administrador**
 (acrescente `/rl highest` se o Winget ou o `wsl --update` pedirem elevação).
-A verificação de cada execução fica nos logs e, opcionalmente, no relatório JSON
-da tarefa. Para remover a tarefa:
+
+`--agendar-criar HH:MM` faz o mesmo agendamento sem copiar nada: cria a pasta
+de logs e chama o `schtasks` diretamente, devolvendo `0` em caso de sucesso e
+`1` quando a tarefa não pode ser criada (por exemplo, sem elevação). A pasta
+`%LOCALAPPDATA%\atualizacoes\logs` recebe um subdiretório por execução, com no
+máximo 30 execuções preservadas, e `ultimo-relatorio.json` guarda o resumo da
+última execução.
+
+Cada caminho dentro do `/tr` vai entre aspas escapadas (`\"`), então nomes de
+usuário e pastas com espaço funcionam. Para remover a tarefa:
 
 ```text
 schtasks /delete /tn "Atualizacoes" /f
