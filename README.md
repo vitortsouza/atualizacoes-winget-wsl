@@ -1,7 +1,7 @@
 # Atualização do Winget, WSL e Python
 
 Automação de manutenção para Windows que atualiza aplicativos do Winget, o
-WSL, os pacotes da distribuição Linux (APT) e o Python instalado no Windows e
+WSL, os pacotes da distribuição Linux (APT) e o Node/Python instalados no Windows e
 no WSL.
 
 A lógica fica em `atualizacoes.ps1` (PowerShell 5.1 ou superior). O
